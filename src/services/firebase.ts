@@ -27,10 +27,16 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   AppComplaintRecord,
+  DailyIntake,
   FoodEncyclopediaItem,
+  LoggedMeal,
+  ProgressPhotoCategory,
+  ProgressPhotoEntry,
+  ProgressPhotoSubject,
   RegisteredLeadRecord,
   UserAccount,
   UserFeedbackRecord,
+  UserUsageRecord,
   WeeklyMealPlanState,
 } from '../types/nutriscan';
 import { normalizeLiveEncyclopediaFoodItem } from '../utils/encyclopediaLookupHelpers';
@@ -39,6 +45,7 @@ import {
   type DailyHabitLog,
 } from '../utils/habitTrackerEngine';
 import { DIET_LABELS, GOAL_LABELS } from '../utils/nutritionEngine';
+import { createEmptyUsageRecord } from '../utils/usageLimitsEngine';
 
 export enum OperationType {
   CREATE = 'create',
@@ -135,9 +142,9 @@ export async function syncUserProfileToFirestore(account: UserAccount): Promise<
         state: clampString(account.onboarding.state || 'Madhya Pradesh', 80),
         dietPreference: clampString(account.onboarding.dietPreference, 40),
         primaryGoal: clampString(account.onboarding.mainGoal, 80),
-        // Initial creation is strictly trial_active; client can never self-assign paid tiers
-        planTier: 'trial_active',
-        billingCycle: 'trial',
+        // Initial creation defaults to Starter (₹300 limits); client can never self-assign paid tiers
+        planTier: 'starter',
+        billingCycle: 'monthly',
         trialUsed: true,
         trialStartedAt: account.subscription.trialStartedAt.slice(0, 40),
         trialEndsAt: account.subscription.trialEndsAt.slice(0, 40),
@@ -175,6 +182,82 @@ export async function syncUserProfileToFirestore(account: UserAccount): Promise<
   }
 }
 
+export async function syncFoodRiskProfileToFirestore(
+  account: UserAccount,
+  riskProfile: {
+    allergies: string[];
+    customAllergies: string[];
+    dietaryCautions: string[];
+  },
+): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return false;
+
+  const uid = currentUser.uid;
+  const userRef = doc(db, 'users', uid);
+
+  try {
+    await updateDoc(userRef, {
+      foodAllergies: riskProfile.allergies.slice(0, 7),
+      customAllergies: riskProfile.customAllergies.slice(0, 8).map((c) => clampString(c, 40)),
+      dietaryCautions: riskProfile.dietaryCautions.slice(0, 5),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch {
+    // Ensure base users/{uid} profile doc exists first, then retry targeted update
+    try {
+      await syncUserProfileToFirestore(account);
+      await updateDoc(userRef, {
+        foodAllergies: riskProfile.allergies.slice(0, 7),
+        customAllergies: riskProfile.customAllergies.slice(0, 8).map((c) => clampString(c, 40)),
+        dietaryCautions: riskProfile.dietaryCautions.slice(0, 5),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export async function fetchFoodRiskProfileFromFirestore(): Promise<{
+  allergies?: string[];
+  customAllergies?: string[];
+  dietaryCautions?: string[];
+} | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return null;
+
+  try {
+    const snap = await getDoc(doc(db, 'users', currentUser.uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      foodAllergies?: unknown;
+      customAllergies?: unknown;
+      dietaryCautions?: unknown;
+    };
+    const hasAny =
+      Array.isArray(data.foodAllergies) ||
+      Array.isArray(data.customAllergies) ||
+      Array.isArray(data.dietaryCautions);
+    if (!hasAny) return null;
+    return {
+      allergies: Array.isArray(data.foodAllergies)
+        ? data.foodAllergies.filter((v): v is string => typeof v === 'string')
+        : undefined,
+      customAllergies: Array.isArray(data.customAllergies)
+        ? data.customAllergies.filter((v): v is string => typeof v === 'string')
+        : undefined,
+      dietaryCautions: Array.isArray(data.dietaryCautions)
+        ? data.dietaryCautions.filter((v): v is string => typeof v === 'string')
+        : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function syncLeadToFirestore(
   account: UserAccount,
   lead: RegisteredLeadRecord,
@@ -203,8 +286,8 @@ export async function syncLeadToFirestore(
           GOAL_LABELS[account.onboarding.mainGoal] ?? account.onboarding.mainGoal,
           80,
         ),
-        selectedPlan: clampString('7-Day Free Trial', 80),
-        planTier: 'trial_active',
+        selectedPlan: clampString('Starter · ₹300/mo', 80),
+        planTier: 'starter',
         registeredAtIst: clampString(lead.registeredAtIst, 80),
         webhookStatus: lead.webhookStatus,
         createdAt: serverTimestamp(),
@@ -241,8 +324,8 @@ export async function deleteAllUserDataFromFirebase(): Promise<{
 
   const uid = currentUser.uid;
 
-  // 1. Delete subcollection docs: daily_logs & meal_plans
-  const subcollections = ['daily_logs', 'meal_plans'] as const;
+  // 1. Delete subcollection docs: daily_logs, meal_plans, meal_logs & progress_photos
+  const subcollections = ['daily_logs', 'meal_plans', 'meal_logs', 'progress_photos'] as const;
   for (const sub of subcollections) {
     try {
       const snap = await getDocs(query(collection(db, 'users', uid, sub), limit(100)));
@@ -252,8 +335,8 @@ export async function deleteAllUserDataFromFirebase(): Promise<{
     }
   }
 
-  // 2. Delete user's own feedback, complaint & habit log docs
-  for (const colName of ['user_feedback', 'app_complaints', 'habit_logs'] as const) {
+  // 2. Delete user's own feedback, complaint, habit log & daily usage docs
+  for (const colName of ['user_feedback', 'app_complaints', 'habit_logs', 'user_usage'] as const) {
     try {
       const snap = await getDocs(
         query(collection(db, colName), where('uid', '==', uid), limit(100)),
@@ -373,7 +456,7 @@ export async function fetchAdminFeedbackFromFirestore(): Promise<UserFeedbackRec
         rating,
         topics,
         message: String(data.message ?? ''),
-        userName: String(data.userName ?? 'NutriScan Member'),
+        userName: String(data.userName ?? 'HealthNutri Member'),
         userEmail: String(data.userEmail ?? ''),
         userMobile: String(data.userMobile ?? ''),
         activePlan: String(data.activePlan ?? 'Trial'),
@@ -472,7 +555,7 @@ export async function fetchAdminComplaintsFromFirestore(): Promise<AppComplaintR
         description: String(data.description ?? ''),
         attachmentNote: String(data.attachmentNote ?? '') || undefined,
         screenshotName: String(data.screenshotName ?? '') || undefined,
-        userName: String(data.userName ?? 'NutriScan Member'),
+        userName: String(data.userName ?? 'HealthNutri Member'),
         userEmail: String(data.userEmail ?? ''),
         userMobile: String(data.userMobile ?? ''),
         activePlan: String(data.activePlan ?? 'Trial'),
@@ -824,5 +907,335 @@ export async function loadRecentHabitLogsFromFirestore(
     return logs.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
   } catch {
     return [];
+  }
+}
+
+export async function loadDailyUserUsageFromFirestore(
+  dateKey: string,
+): Promise<UserUsageRecord | null> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return null;
+  const safeDateKey = String(dateKey ?? '').trim();
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(safeDateKey)) return null;
+
+  try {
+    const docId = `${currentUser.uid}_${safeDateKey}`;
+    const snap = await getDoc(doc(db, 'user_usage', docId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const base = createEmptyUsageRecord(currentUser.uid, safeDateKey);
+    const num = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.min(10000, Math.floor(n)) : 0;
+    };
+    return {
+      ...base,
+      scansUsed: num(data.scansUsed),
+      aiQuestionsUsed: num(data.aiQuestionsUsed),
+      encyclopediaItemsOpened: num(data.encyclopediaItemsOpened),
+      localShopsUsed: num(data.localShopsUsed),
+      onlineShopsUsed: num(data.onlineShopsUsed),
+      bodyChecksUsed: num(data.bodyChecksUsed),
+      mealSlotsUsed: num(data.mealSlotsUsed),
+      reportsUsed: num(data.reportsUsed),
+      fitnessChecksUsed: num(data.fitnessChecksUsed),
+      aiKitchenUsed: num(data.aiKitchenUsed),
+      habitsSelectedCount: num(data.habitsSelectedCount),
+      groupsJoinedCount: num(data.groupsJoinedCount),
+      progressPhotosCount: num(data.progressPhotosCount),
+      micronutrientsFirstOpenedAt:
+        typeof data.micronutrientsFirstOpenedAt === 'string' &&
+        data.micronutrientsFirstOpenedAt.length >= 10
+          ? data.micronutrientsFirstOpenedAt.slice(0, 40)
+          : null,
+      analyticsFirstOpenedAt:
+        typeof data.analyticsFirstOpenedAt === 'string' &&
+        data.analyticsFirstOpenedAt.length >= 10
+          ? data.analyticsFirstOpenedAt.slice(0, 40)
+          : null,
+      updatedAtIso:
+        typeof data.updatedAtIso === 'string' && data.updatedAtIso.length >= 10
+          ? data.updatedAtIso.slice(0, 40)
+          : base.updatedAtIso,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveDailyUserUsageToFirestore(
+  record: UserUsageRecord,
+): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) return false;
+  const uid = currentUser.uid;
+  const dateKey = String(record.dateKey ?? '').trim();
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dateKey)) return false;
+
+  const docId = `${uid}_${dateKey}`;
+  const docRef = doc(db, 'user_usage', docId);
+  const clampInt = (n: number) =>
+    Math.max(0, Math.min(10000, Math.floor(Number.isFinite(n) ? n : 0)));
+
+  const mutablePayload = {
+    scansUsed: clampInt(record.scansUsed),
+    aiQuestionsUsed: clampInt(record.aiQuestionsUsed),
+    encyclopediaItemsOpened: clampInt(record.encyclopediaItemsOpened),
+    localShopsUsed: clampInt(record.localShopsUsed),
+    onlineShopsUsed: clampInt(record.onlineShopsUsed),
+    bodyChecksUsed: clampInt(record.bodyChecksUsed),
+    mealSlotsUsed: clampInt(record.mealSlotsUsed),
+    reportsUsed: clampInt(record.reportsUsed),
+    fitnessChecksUsed: clampInt(record.fitnessChecksUsed),
+    aiKitchenUsed: clampInt(record.aiKitchenUsed),
+    habitsSelectedCount: clampInt(record.habitsSelectedCount),
+    groupsJoinedCount: clampInt(record.groupsJoinedCount),
+    progressPhotosCount: clampInt(record.progressPhotosCount),
+    micronutrientsFirstOpenedAt: record.micronutrientsFirstOpenedAt
+      ? clampString(record.micronutrientsFirstOpenedAt, 40)
+      : null,
+    analyticsFirstOpenedAt: record.analyticsFirstOpenedAt
+      ? clampString(record.analyticsFirstOpenedAt, 40)
+      : null,
+    updatedAtIso: clampString(record.updatedAtIso || new Date().toISOString(), 40),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (!existingSnap.exists()) {
+      await setDoc(
+        docRef,
+        {
+          uid,
+          dateKey,
+          ...mutablePayload,
+          createdAt: serverTimestamp(),
+        },
+        { merge: false },
+      );
+      return true;
+    }
+
+    await updateDoc(docRef, mutablePayload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function compactMealForFirestore(meal: LoggedMeal): LoggedMeal {
+  const safeThumb =
+    typeof meal.thumbnailUrl === 'string' && meal.thumbnailUrl.length <= 12000
+      ? meal.thumbnailUrl
+      : undefined;
+  return {
+    ...meal,
+    thumbnailUrl: safeThumb,
+    dishNames: Array.isArray(meal.dishNames) ? meal.dishNames.slice(0, 12) : [meal.name],
+    items: Array.isArray(meal.items) ? meal.items.slice(0, 12) : [],
+    bodyBenefits: Array.isArray(meal.bodyBenefits) ? meal.bodyBenefits.slice(0, 6) : [],
+  };
+}
+
+export async function saveMealLogToFirestore(intake: DailyIntake): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return false;
+  const uid = currentUser.uid;
+  const dateKey = String(intake.dateKey ?? '').trim();
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dateKey)) return false;
+
+  const docRef = doc(db, 'users', uid, 'meal_logs', dateKey);
+  const clampN = (v: number, max: number) =>
+    Math.max(0, Math.min(max, Math.round((Number.isFinite(v) ? v : 0) * 10) / 10));
+
+  const mutablePayload = {
+    calories: Math.round(clampN(intake.calories, 15000)),
+    protein: clampN(intake.protein, 1000),
+    carbs: clampN(intake.carbs, 2000),
+    fats: clampN(intake.fats, 500),
+    fiber: clampN(intake.fiber, 500),
+    calciumMg: Math.round(clampN(intake.calciumMg, 20000)),
+    ironMg: clampN(intake.ironMg, 500),
+    potassiumMg: Math.round(clampN(intake.potassiumMg, 30000)),
+    sodiumMg: Math.round(clampN(intake.sodiumMg, 30000)),
+    addedSugarG: clampN(intake.addedSugarG, 500),
+    manualSugarG: clampN(intake.manualSugarG, 500),
+    waterGlasses: Math.round(clampN(intake.waterGlasses, 40)),
+    burnedCalories: Math.round(clampN(intake.burnedCalories ?? 0, 8000)),
+    scansUsed: Math.round(clampN(intake.scansUsed, 500)),
+    mealsLogged: (Array.isArray(intake.mealsLogged) ? intake.mealsLogged : [])
+      .slice(0, 30)
+      .map(compactMealForFirestore),
+    updatedAtIso: clampString(new Date().toISOString(), 40),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (!existingSnap.exists()) {
+      await setDoc(
+        docRef,
+        {
+          uid,
+          dateKey,
+          ...mutablePayload,
+          createdAt: serverTimestamp(),
+        },
+        { merge: false },
+      );
+      return true;
+    }
+
+    await updateDoc(docRef, mutablePayload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadMealLogsFromFirestore(): Promise<Record<string, DailyIntake>> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return {};
+
+  try {
+    const q = query(
+      collection(db, 'users', currentUser.uid, 'meal_logs'),
+      where('uid', '==', currentUser.uid),
+      limit(60),
+    );
+    const snap = await getDocs(q);
+    const out: Record<string, DailyIntake> = {};
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      const dateKey = String(data.dateKey ?? docSnap.id);
+      if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(dateKey)) return;
+      out[dateKey] = {
+        dateKey,
+        calories: Number(data.calories ?? 0),
+        protein: Number(data.protein ?? 0),
+        carbs: Number(data.carbs ?? 0),
+        fats: Number(data.fats ?? 0),
+        fiber: Number(data.fiber ?? 0),
+        calciumMg: Number(data.calciumMg ?? 0),
+        ironMg: Number(data.ironMg ?? 0),
+        potassiumMg: Number(data.potassiumMg ?? 0),
+        sodiumMg: Number(data.sodiumMg ?? 0),
+        addedSugarG: Number(data.addedSugarG ?? 0),
+        manualSugarG: Number(data.manualSugarG ?? 0),
+        waterGlasses: Number(data.waterGlasses ?? 0),
+        burnedCalories: Number(data.burnedCalories ?? 0),
+        scansUsed: Number(data.scansUsed ?? 0),
+        mealsLogged: Array.isArray(data.mealsLogged) ? (data.mealsLogged as LoggedMeal[]) : [],
+      };
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export async function saveProgressPhotoToFirestore(photo: ProgressPhotoEntry): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return false;
+  const uid = currentUser.uid;
+  const photoId = photo.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  if (!photoId || photo.dataUrl.length < 20 || photo.dataUrl.length > 450000) {
+    return false;
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'users', uid, 'progress_photos', photoId),
+      {
+        uid,
+        id: photoId,
+        dateKey: clampString(photo.dateKey, 10),
+        dataUrl: photo.dataUrl,
+        weightKg: Math.max(20, Math.min(300, Math.round((photo.weightKg ?? 65) * 10) / 10)),
+        category: photo.category,
+        photoSubject: photo.photoSubject ?? 'full_body_physique',
+        createdAtIso: clampString(photo.createdAt || new Date().toISOString(), 40),
+        createdAt: serverTimestamp(),
+      },
+      { merge: false },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteProgressPhotoFromFirestore(photoId: string): Promise<void> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return;
+  const safeId = photoId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+  if (!safeId) return;
+  try {
+    await deleteDoc(doc(db, 'users', currentUser.uid, 'progress_photos', safeId));
+  } catch {
+    // Non-blocking cleanup
+  }
+}
+
+export async function loadProgressPhotosFromFirestore(): Promise<ProgressPhotoEntry[]> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !currentUser.emailVerified) return [];
+
+  try {
+    const q = query(
+      collection(db, 'users', currentUser.uid, 'progress_photos'),
+      where('uid', '==', currentUser.uid),
+      limit(24),
+    );
+    const snap = await getDocs(q);
+    const items: ProgressPhotoEntry[] = [];
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      if (typeof data.dataUrl !== 'string' || !data.dataUrl.startsWith('data:image/')) return;
+      items.push({
+        id: String(data.id ?? docSnap.id),
+        dateKey: String(data.dateKey ?? ''),
+        dataUrl: data.dataUrl,
+        weightKg: Number(data.weightKg ?? 65),
+        category: (data.category as ProgressPhotoCategory) ?? 'full_body',
+        photoSubject: (data.photoSubject as ProgressPhotoSubject) ?? 'full_body_physique',
+        createdAt: String(data.createdAtIso ?? new Date().toISOString()),
+      });
+    });
+    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch {
+    return [];
+  }
+}
+
+export async function probeFirestoreStatus(): Promise<{
+  connected: boolean;
+  signedIn: boolean;
+  verified: boolean;
+  label: string;
+}> {
+  const user = auth.currentUser;
+  const signedIn = Boolean(user);
+  const verified = Boolean(user?.emailVerified);
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return {
+      connected: true,
+      signedIn,
+      verified,
+      label: signedIn
+        ? verified
+          ? 'Connected & Verified'
+          : 'Connected (Verify Email)'
+        : 'Connected (Sign in to Sync)',
+    };
+  } catch {
+    return {
+      connected: false,
+      signedIn,
+      verified,
+      label: signedIn ? 'Local Mode (Offline)' : 'Local Device Mode',
+    };
   }
 }

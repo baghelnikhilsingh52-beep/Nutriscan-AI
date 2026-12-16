@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowLeft,
@@ -8,7 +8,9 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  Clock,
   Columns2,
+  Crown,
   Dumbbell,
   Flag,
   HelpCircle,
@@ -28,19 +30,26 @@ import {
   getDateKey,
   getProgressPhotosForUser,
   getWeightLogsForUser,
+  hydrateCloudProgressPhotosForUser,
   logWeightForUser,
 } from '../../services/userRegistry';
 import type {
+  PlanTier,
   ProgressPhotoCategory,
   ProgressPhotoEntry,
   ProgressPhotoSubject,
   UserAccount,
+  UserUsageRecord,
   WeightLogEntry,
 } from '../../types/nutriscan';
 import {
   computeProgressPhotoDelta,
   getProgressCategoryBadge,
 } from '../../utils/geminiVisionConfig';
+import {
+  getAnalyticsWindowStatus,
+  getCounterRemaining,
+} from '../../utils/usageLimitsEngine';
 import { ProgressPhotoUploadModal } from '../progress/ProgressPhotoUploadModal';
 import {
   buildSunToSatStreakWeek,
@@ -60,6 +69,7 @@ import {
   type WeightTimeframe,
   type WeightUnit,
 } from '../../utils/progressMetrics';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
 
 interface ProgressViewProps {
   account: UserAccount;
@@ -67,6 +77,12 @@ interface ProgressViewProps {
   loggedDateKeys: Set<string>;
   selectedDateKey: string;
   dataRevision: number;
+  dailyUsage: UserUsageRecord;
+  effectiveTier: PlanTier;
+  usageWindowNowMs: number;
+  onAnalyticsViewed: () => void;
+  onOpenPricing: () => void;
+  onProgressPhotoCountChanged: (count: number) => void;
   onAccountUpdated: (updated: UserAccount) => void;
 }
 
@@ -241,8 +257,15 @@ export function ProgressView({
   loggedDateKeys,
   selectedDateKey,
   dataRevision,
+  dailyUsage,
+  effectiveTier,
+  usageWindowNowMs,
+  onAnalyticsViewed,
+  onOpenPricing,
+  onProgressPhotoCountChanged,
   onAccountUpdated,
 }: ProgressViewProps) {
+  const { showUpgradePrompt } = useUsageQuota();
   const today = useMemo(() => new Date(), []);
   const todayKey = useMemo(() => getDateKey(today), [today]);
 
@@ -259,6 +282,43 @@ export function ProgressView({
   const [progressPhotos, setProgressPhotos] = useState<ProgressPhotoEntry[]>(() =>
     getProgressPhotosForUser(account.id),
   );
+
+  const analyticsStatus = useMemo(
+    () => getAnalyticsWindowStatus(dailyUsage, effectiveTier, usageWindowNowMs),
+    [dailyUsage, effectiveTier, usageWindowNowMs],
+  );
+
+  const photoQuota = useMemo(
+    () =>
+      getCounterRemaining(
+        { ...dailyUsage, progressPhotosCount: progressPhotos.length },
+        effectiveTier,
+        'progressPhotosCount',
+      ),
+    [dailyUsage, effectiveTier, progressPhotos.length],
+  );
+
+  useEffect(() => {
+    onAnalyticsViewed();
+  }, [onAnalyticsViewed]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void hydrateCloudProgressPhotosForUser(account.id).then((merged) => {
+      if (!cancelled && merged) {
+        setProgressPhotos(merged);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [account.id]);
+
+  useEffect(() => {
+    if (dailyUsage.progressPhotosCount !== progressPhotos.length) {
+      onProgressPhotoCountChanged(progressPhotos.length);
+    }
+  }, [dailyUsage.progressPhotosCount, progressPhotos.length, onProgressPhotoCountChanged]);
 
   // Interactive selections & modals
   const [activeMetricFilter, setActiveMetricFilter] = useState<
@@ -417,6 +477,18 @@ export function ProgressView({
     setLogWeightModalOpen(false);
   };
 
+  const openUploadPhotoModal = () => {
+    if (!photoQuota.isUnlimited && progressPhotos.length >= photoQuota.limit) {
+      const reason = `Progress photo limit (${photoQuota.limit}) reached on your current plan. Upgrade to Plus, Pro, or Elite to store more progress photos.`;
+      setCompareModalOpen(false);
+      setPhotoError(reason);
+      showUpgradePrompt('Progress Photos Limit Reached', reason);
+      return;
+    }
+    setPhotoError('');
+    setUploadPhotoModalOpen(true);
+  };
+
   const handleAcceptedProgressPhoto = (payload: {
     dateKey: string;
     dataUrl: string;
@@ -433,6 +505,7 @@ export function ProgressView({
       photoSubject: payload.photoSubject,
     });
     setProgressPhotos(next);
+    onProgressPhotoCountChanged(next.length);
     if (next.length >= 2) {
       setBeforePhotoId(next[next.length - 1].id);
       setAfterPhotoId(next[0].id);
@@ -465,6 +538,8 @@ export function ProgressView({
   const handleDeletePhoto = (photoId: string) => {
     const next = deleteProgressPhotoForUser(account.id, photoId);
     setProgressPhotos(next);
+    onProgressPhotoCountChanged(next.length);
+    setPhotoError('');
     if (next.length === 0) {
       setCompareModalOpen(false);
       setBeforePhotoId(null);
@@ -512,7 +587,7 @@ export function ProgressView({
       // Header
       ctx.fillStyle = '#111111';
       ctx.font = 'bold 28px system-ui, -apple-system, sans-serif';
-      ctx.fillText('NutriScan AI · Progress Comparison', 36, 54);
+      ctx.fillText('HealthNutri AI · Progress Comparison', 36, 54);
 
       const drawCard = (
         img: HTMLImageElement,
@@ -568,14 +643,14 @@ export function ProgressView({
       );
       if (!blob) throw new Error('Could not export image');
 
-      const file = new File([blob], 'nutriscan-progress-compare.png', { type: 'image/png' });
+      const file = new File([blob], 'healthnutri-progress-compare.png', { type: 'image/png' });
       const navWithShare = navigator as Navigator & {
         canShare?: (data?: ShareData) => boolean;
       };
       if (navWithShare.share && navWithShare.canShare?.({ files: [file] })) {
         await navWithShare.share({
-          title: 'My NutriScan AI Progress',
-          text: 'Tracking my wellness progress with NutriScan AI.',
+          title: 'My HealthNutri AI Progress',
+          text: 'Tracking my wellness progress with HealthNutri AI.',
           files: [file],
         });
         setShareStatusMsg('Shared comparison card!');
@@ -583,7 +658,7 @@ export function ProgressView({
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = 'nutriscan-progress-compare.png';
+        a.download = 'healthnutri-progress-compare.png';
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -1093,7 +1168,17 @@ export function ProgressView({
       >
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="font-display text-[18px] font-bold text-[#111111]">Progress Photos</h2>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="font-display text-[18px] font-bold text-[#111111]">Progress Photos</h2>
+              <span
+                data-testid="progress-photos-quota-pill"
+                className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[10.5px] font-semibold text-[#374151] tabular-nums"
+              >
+                {photoQuota.isUnlimited
+                  ? 'Unlimited'
+                  : `${progressPhotos.length}/${photoQuota.limit} photos`}
+              </span>
+            </div>
             <p className="text-[11.5px] text-[#71717A]">Body transformation &amp; skin wellness</p>
           </div>
           {progressPhotos.length > 0 && (
@@ -1108,7 +1193,7 @@ export function ProgressView({
               </button>
               <button
                 type="button"
-                onClick={() => setUploadPhotoModalOpen(true)}
+                onClick={openUploadPhotoModal}
                 className="h-8 px-3 rounded-full border border-black/[0.12] bg-white text-[12px] font-semibold text-[#111111] inline-flex items-center gap-1 hover:border-[#18181B]"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -1119,9 +1204,18 @@ export function ProgressView({
         </div>
 
         {photoError && (
-          <p className="text-[12.5px] font-medium text-[#DC2626] bg-[#FEF2F2] rounded-xl px-3 py-2">
-            {photoError}
-          </p>
+          <div className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2.5 flex items-center justify-between gap-2">
+            <p className="text-[12px] font-medium text-[#DC2626] leading-snug">
+              {photoError}
+            </p>
+            <button
+              type="button"
+              onClick={onOpenPricing}
+              className="h-7 px-3 rounded-full bg-[#111827] text-white text-[11px] font-semibold shrink-0"
+            >
+              Upgrade
+            </button>
+          </div>
         )}
 
         {progressPhotos.length === 0 ? (
@@ -1133,7 +1227,7 @@ export function ProgressView({
               </p>
               <button
                 type="button"
-                onClick={() => setUploadPhotoModalOpen(true)}
+                onClick={openUploadPhotoModal}
                 className="h-10 px-4 rounded-full bg-white border border-black/[0.14] text-[#111111] text-[13px] font-semibold inline-flex items-center gap-1.5 shadow-2xs hover:border-[#18181B] active:scale-[0.98] transition-all"
               >
                 <Plus className="w-4 h-4" />
@@ -1291,154 +1385,207 @@ export function ProgressView({
               <span className="text-[13.5px] font-medium text-[#71717A]">cals</span>
             </p>
           </div>
-          <span className="px-2.5 py-1 rounded-full bg-[#F4F5F7] border border-black/[0.06] text-[11px] font-mono font-semibold text-[#3F3F46] tabular-nums whitespace-nowrap">
-            Goal {dailyGoalCalories} kcal
-          </span>
+          <div className="flex flex-col items-end gap-1.5 shrink-0">
+            <span
+              data-testid="analytics-calories-window-badge"
+              className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 tabular-nums ${
+                analyticsStatus.isBlurred
+                  ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                  : analyticsStatus.isUnlimited
+                    ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                    : 'bg-[#F8F9FA] text-[#374151] border border-[#E5E7EB]'
+              }`}
+            >
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>{analyticsStatus.badgeText}</span>
+            </span>
+            <span className="px-2.5 py-0.5 rounded-full bg-[#F4F5F7] border border-black/[0.06] text-[10.5px] font-mono font-semibold text-[#3F3F46] tabular-nums whitespace-nowrap">
+              Goal {dailyGoalCalories} kcal
+            </span>
+          </div>
         </div>
 
-        {selectedCalDay && selectedCalDay.calories > 0 && (
-          <div className="rounded-xl bg-[#F7F8FA] px-3 py-2 flex items-center justify-between text-[12px] tabular-nums">
-            <span className="font-semibold text-[#111111]">
-              {selectedCalDay.dayShort} · {selectedCalDay.calories} kcal
-            </span>
-            <span className="font-mono text-[#52525B]">
-              C {selectedCalDay.carbsG}g · P {selectedCalDay.proteinG}g · F {selectedCalDay.fatsG}g
-            </span>
-          </div>
-        )}
-
-        {/* Stacked Macro Bar Chart (Sun -> Sat) with Daily Calorie Goal Line */}
-        <div className="flex items-stretch gap-2.5 pt-1">
-          <div className="flex flex-col justify-between text-right py-1 text-[12px] font-mono text-[#71717A] tabular-nums w-[38px] shrink-0 h-[156px]">
-            {calYTicks.map((t, i) => (
-              <span key={`${t}-${i}`} className="leading-none">
-                {t}
-              </span>
-            ))}
-          </div>
-
-          <div className="flex-1 min-w-0">
-            <div className="relative h-[156px]">
-              {/* 5 horizontal dashed gridlines */}
-              {[0, 25, 50, 75, 100].map((pct) => (
-                <div
-                  key={pct}
-                  aria-hidden="true"
-                  className="absolute inset-x-0 border-t border-dashed border-[#E4E4E7]"
-                  style={{ top: `${pct}%` }}
-                />
-              ))}
-
-              {/* Daily Calorie Goal Horizontal Line */}
-              <div
-                aria-label={`Daily calorie goal line at ${dailyGoalCalories} kcal`}
-                className="absolute inset-x-0 border-t-[1.8px] border-dashed border-[#18181B]/75 z-20 pointer-events-none flex justify-end"
-                style={{ top: `${calGoalLineTopPct}%` }}
-              >
-                <span className="-mt-4 px-1.5 py-0.5 rounded bg-[#18181B] text-white text-[9.5px] font-mono font-bold tabular-nums">
-                  Goal {dailyGoalCalories}
+        <div className="relative">
+          <div
+            className={`space-y-4 transition-all duration-300 ${
+              analyticsStatus.isBlurred ? 'blur-sm pointer-events-none select-none opacity-60' : ''
+            }`}
+          >
+            {selectedCalDay && selectedCalDay.calories > 0 && (
+              <div className="rounded-xl bg-[#F7F8FA] px-3 py-2 flex items-center justify-between text-[12px] tabular-nums">
+                <span className="font-semibold text-[#111111]">
+                  {selectedCalDay.dayShort} · {selectedCalDay.calories} kcal
+                </span>
+                <span className="font-mono text-[#52525B]">
+                  C {selectedCalDay.carbsG}g · P {selectedCalDay.proteinG}g · F {selectedCalDay.fatsG}g
                 </span>
               </div>
+            )}
 
-              {/* 7 Sun-Sat stacked macro columns (Carb Yellow, Protein Green, Fat Orange) */}
-              <div className="relative z-10 h-full grid grid-cols-7 gap-2 items-end px-1">
-                {caloriesSeries.days.map((day) => {
-                  const totalPct = calMaxY > 0 ? Math.min(100, (day.calories / calMaxY) * 100) : 0;
-                  const cPct = calMaxY > 0 ? (day.carbsKcal / calMaxY) * 100 : 0;
-                  const pPct = calMaxY > 0 ? (day.proteinKcal / calMaxY) * 100 : 0;
-                  const fPct = calMaxY > 0 ? (day.fatsKcal / calMaxY) * 100 : 0;
-                  const isSelected = selectedCalorieDayKey === day.dateKey;
+            {/* Stacked Macro Bar Chart (Sun -> Sat) with Daily Calorie Goal Line */}
+            <div className="flex items-stretch gap-2.5 pt-1">
+              <div className="flex flex-col justify-between text-right py-1 text-[12px] font-mono text-[#71717A] tabular-nums w-[38px] shrink-0 h-[156px]">
+                {calYTicks.map((t, i) => (
+                  <span key={`${t}-${i}`} className="leading-none">
+                    {t}
+                  </span>
+                ))}
+              </div>
 
-                  return (
-                    <button
-                      key={day.dateKey}
-                      type="button"
-                      onClick={() =>
-                        setSelectedCalorieDayKey(isSelected ? null : day.dateKey)
-                      }
-                      aria-label={`${day.dayShort}: ${day.calories} calories`}
-                      className="h-full flex flex-col justify-end items-center group focus:outline-none"
-                    >
-                      {totalPct > 0 && (
-                        <div
-                          className={`w-5.5 rounded-t-[8px] overflow-hidden flex flex-col-reverse transition-all ${
-                            isSelected ? 'ring-2 ring-[#18181B] ring-offset-1' : ''
-                          }`}
-                          style={{ height: `${Math.max(8, totalPct)}%` }}
+              <div className="flex-1 min-w-0">
+                <div className="relative h-[156px]">
+                  {/* 5 horizontal dashed gridlines */}
+                  {[0, 25, 50, 75, 100].map((pct) => (
+                    <div
+                      key={pct}
+                      aria-hidden="true"
+                      className="absolute inset-x-0 border-t border-dashed border-[#E4E4E7]"
+                      style={{ top: `${pct}%` }}
+                    />
+                  ))}
+
+                  {/* Daily Calorie Goal Horizontal Line */}
+                  <div
+                    aria-label={`Daily calorie goal line at ${dailyGoalCalories} kcal`}
+                    className="absolute inset-x-0 border-t-[1.8px] border-dashed border-[#18181B]/75 z-20 pointer-events-none flex justify-end"
+                    style={{ top: `${calGoalLineTopPct}%` }}
+                  >
+                    <span className="-mt-4 px-1.5 py-0.5 rounded bg-[#18181B] text-white text-[9.5px] font-mono font-bold tabular-nums">
+                      Goal {dailyGoalCalories}
+                    </span>
+                  </div>
+
+                  {/* 7 Sun-Sat stacked macro columns (Carb Yellow, Protein Green, Fat Orange) */}
+                  <div className="relative z-10 h-full grid grid-cols-7 gap-2 items-end px-1">
+                    {caloriesSeries.days.map((day) => {
+                      const totalPct = calMaxY > 0 ? Math.min(100, (day.calories / calMaxY) * 100) : 0;
+                      const cPct = calMaxY > 0 ? (day.carbsKcal / calMaxY) * 100 : 0;
+                      const pPct = calMaxY > 0 ? (day.proteinKcal / calMaxY) * 100 : 0;
+                      const fPct = calMaxY > 0 ? (day.fatsKcal / calMaxY) * 100 : 0;
+                      const isSelected = selectedCalorieDayKey === day.dateKey;
+
+                      return (
+                        <button
+                          key={day.dateKey}
+                          type="button"
+                          onClick={() =>
+                            setSelectedCalorieDayKey(isSelected ? null : day.dateKey)
+                          }
+                          aria-label={`${day.dayShort}: ${day.calories} calories`}
+                          className="h-full flex flex-col justify-end items-center group focus:outline-none"
                         >
-                          <div
-                            style={{ height: `${(cPct / Math.max(1, totalPct)) * 100}%` }}
-                            className="bg-[#FACC15]"
-                          />
-                          <div
-                            style={{ height: `${(pPct / Math.max(1, totalPct)) * 100}%` }}
-                            className="bg-[#22C55E]"
-                          />
-                          <div
-                            style={{ height: `${(fPct / Math.max(1, totalPct)) * 100}%` }}
-                            className="bg-[#FB923C]"
-                          />
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
+                          {totalPct > 0 && (
+                            <div
+                              className={`w-5.5 rounded-t-[8px] overflow-hidden flex flex-col-reverse transition-all ${
+                                isSelected ? 'ring-2 ring-[#18181B] ring-offset-1' : ''
+                              }`}
+                              style={{ height: `${Math.max(8, totalPct)}%` }}
+                            >
+                              <div
+                                style={{ height: `${(cPct / Math.max(1, totalPct)) * 100}%` }}
+                                className="bg-[#FACC15]"
+                              />
+                              <div
+                                style={{ height: `${(pPct / Math.max(1, totalPct)) * 100}%` }}
+                                className="bg-[#22C55E]"
+                              />
+                              <div
+                                style={{ height: `${(fPct / Math.max(1, totalPct)) * 100}%` }}
+                                className="bg-[#FB923C]"
+                              />
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Sun..Sat Labels */}
+                <div className="grid grid-cols-7 gap-1 text-center mt-2.5 text-[12.5px] font-medium text-[#71717A]">
+                  {caloriesSeries.days.map((d) => (
+                    <span key={d.dateKey}>{d.dayShort}</span>
+                  ))}
+                </div>
               </div>
             </div>
 
-            {/* Sun..Sat Labels */}
-            <div className="grid grid-cols-7 gap-1 text-center mt-2.5 text-[12.5px] font-medium text-[#71717A]">
-              {caloriesSeries.days.map((d) => (
-                <span key={d.dateKey}>{d.dayShort}</span>
-              ))}
+            {/* Carb (Yellow) / Protein (Green) / Fat (Orange) Legend */}
+            <div className="flex items-center justify-center gap-6 pt-1 text-[12.5px] font-semibold text-[#111111]">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#FACC15]" />
+                <span>Carb</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E]" />
+                <span>Protein</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#FB923C]" />
+                <span>Fat</span>
+              </span>
+            </div>
+
+            {/* Week Filter Tabs */}
+            <div
+              role="tablist"
+              aria-label="Daily average calories week filter"
+              className="grid grid-cols-4 gap-1 rounded-[16px] bg-[#F4F5F7] p-1"
+            >
+              {WEEK_TABS.map((tab) => {
+                const active = caloriesWeekOffset === tab.offset;
+                return (
+                  <button
+                    key={tab.label}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setCaloriesWeekOffset(tab.offset);
+                      setSelectedCalorieDayKey(null);
+                    }}
+                    className={`h-9 rounded-[12px] text-[12px] font-semibold transition-all whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-[#111111] shadow-[0_2px_8px_rgba(17,17,17,0.08)]'
+                        : 'text-[#52525B] hover:text-[#111111]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        </div>
 
-        {/* Carb (Yellow) / Protein (Green) / Fat (Orange) Legend */}
-        <div className="flex items-center justify-center gap-6 pt-1 text-[12.5px] font-semibold text-[#111111]">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#FACC15]" />
-            <span>Carb</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E]" />
-            <span>Protein</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#FB923C]" />
-            <span>Fat</span>
-          </span>
-        </div>
-
-        {/* Week Filter Tabs */}
-        <div
-          role="tablist"
-          aria-label="Daily average calories week filter"
-          className="grid grid-cols-4 gap-1 rounded-[16px] bg-[#F4F5F7] p-1"
-        >
-          {WEEK_TABS.map((tab) => {
-            const active = caloriesWeekOffset === tab.offset;
-            return (
-              <button
-                key={tab.label}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setCaloriesWeekOffset(tab.offset);
-                  setSelectedCalorieDayKey(null);
-                }}
-                className={`h-9 rounded-[12px] text-[12px] font-semibold transition-all whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-[#111111] shadow-[0_2px_8px_rgba(17,17,17,0.08)]'
-                    : 'text-[#52525B] hover:text-[#111111]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+          {analyticsStatus.isBlurred && (
+            <div
+              data-testid="analytics-calories-blur-overlay"
+              style={{ backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)' }}
+              className="absolute inset-0 z-30 bg-white/60 rounded-[18px] flex items-center justify-center p-2"
+            >
+              <div className="w-full max-w-[270px] rounded-[20px] bg-white/95 border border-[#E5E7EB] shadow-[0_12px_30px_rgba(17,17,17,0.12)] p-4 text-center space-y-2.5">
+                <span className="w-9 h-9 rounded-full bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+                  <Lock className="w-4 h-4" />
+                </span>
+                <div>
+                  <p className="font-display font-bold text-[14px] text-[#111827]">
+                    Daily viewing time ended
+                  </p>
+                  <p className="text-[11.5px] text-[#6B7280] mt-0.5 leading-snug">
+                    {analyticsStatus.expiresDescription}. Upgrade to Pro or Elite for 24/7 no-blur analytics.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenPricing}
+                  className="w-full h-9 rounded-full bg-[#111827] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#1F2937]"
+                >
+                  <Crown className="w-3.5 h-3.5 text-[#FBBF24]" />
+                  <span>Unlock 24/7 Analytics</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
       )}
@@ -1450,142 +1597,196 @@ export function ProgressView({
         className="rounded-[24px] bg-white shadow-[0_8px_24px_rgba(17,17,17,0.05)] border border-black/[0.04] p-5 space-y-4"
       >
         <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-[18px] font-bold text-[#111111]">Weekly Energy</h2>
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <h2 className="font-display text-[18px] font-bold text-[#111111]">Weekly Energy</h2>
+            <span
+              data-testid="analytics-energy-window-badge"
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 tabular-nums ${
+                analyticsStatus.isBlurred
+                  ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                  : analyticsStatus.isUnlimited
+                    ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                    : 'bg-[#F8F9FA] text-[#374151] border border-[#E5E7EB]'
+              }`}
+            >
+              <Clock className="w-2.5 h-2.5 shrink-0" />
+              <span>{analyticsStatus.badgeText}</span>
+            </span>
+          </div>
           <button
             type="button"
+            disabled={analyticsStatus.isBlurred}
             onClick={() => setLogBurnModalOpen(true)}
-            className="h-7 px-3 rounded-full bg-[#F4F5F7] text-[#111111] text-[11.5px] font-semibold inline-flex items-center gap-1 hover:bg-[#E5E7EB]"
+            className="h-7 px-3 rounded-full bg-[#F4F5F7] text-[#111111] text-[11.5px] font-semibold inline-flex items-center gap-1 hover:bg-[#E5E7EB] disabled:opacity-45 shrink-0"
           >
             <Dumbbell className="w-3 h-3 text-[#10B981]" />
             <span>+ Log Burn</span>
           </button>
         </div>
 
-        {/* 3-Column KPI Header: Consumed / Burned / Energy */}
-        <div className="grid grid-cols-3 gap-2">
-          <div>
-            <span className="block text-[12px] font-medium text-[#71717A]">Consumed</span>
-            <p className="mt-0.5 flex items-baseline gap-1">
-              <span className="font-display text-[20px] font-extrabold text-[#111111] tabular-nums">
-                {energySeries.totalConsumed.toLocaleString('en-IN')}
-              </span>
-              <span className="text-[11.5px] text-[#71717A]">cals</span>
-            </p>
-          </div>
-          <div>
-            <span className="block text-[12px] font-medium text-[#71717A]">Burned</span>
-            <p className="mt-0.5 flex items-baseline gap-1">
-              <span className="font-display text-[20px] font-extrabold text-[#111111] tabular-nums">
-                {energySeries.totalBurned.toLocaleString('en-IN')}
-              </span>
-              <span className="text-[11.5px] text-[#71717A]">cals</span>
-            </p>
-          </div>
-          <div>
-            <span className="block text-[12px] font-medium text-[#71717A]">Energy</span>
-            <p className="mt-0.5 flex items-baseline gap-1">
-              <span className="font-display text-[20px] font-extrabold text-[#111111] tabular-nums">
-                {energySeries.netEnergy.toLocaleString('en-IN')}
-              </span>
-              <span className="text-[11.5px] text-[#71717A]">cals</span>
-            </p>
-          </div>
-        </div>
-
-        {/* Grouped Consumed vs Burned Chart */}
-        <div className="flex items-stretch gap-2.5 pt-1">
-          <div className="flex flex-col justify-between text-right py-1 text-[12.5px] font-mono text-[#71717A] tabular-nums w-[40px] shrink-0 h-[142px]">
-            {energyYTicks.map((t, i) => (
-              <span key={`${t}-${i}`} className="leading-none">
-                {t}
-              </span>
-            ))}
-          </div>
-
-          <div className="flex-1 min-w-0">
-            <div className="relative h-[142px]">
-              {[0, 25, 50, 75, 100].map((pct) => (
-                <div
-                  key={pct}
-                  aria-hidden="true"
-                  className="absolute inset-x-0 border-t border-dashed border-[#D4D4D8]"
-                  style={{ top: `${pct}%` }}
-                />
-              ))}
-
-              <div className="relative z-10 h-full grid grid-cols-7 gap-1.5 items-end px-0.5">
-                {energySeries.days.map((day) => {
-                  const consumedPct = Math.min(100, (day.calories / energyMaxY) * 100);
-                  const burnedPct = Math.min(100, (day.burnedKcal / energyMaxY) * 100);
-                  return (
-                    <div
-                      key={day.dateKey}
-                      className="h-full flex items-end justify-center gap-[3px]"
-                      title={`${day.dayShort}: ${day.calories} consumed, ${day.burnedKcal} burned`}
-                    >
-                      {consumedPct > 0 && (
-                        <div
-                          className="w-2.5 rounded-t-[5px] bg-[#E6A26E] transition-all"
-                          style={{ height: `${Math.max(5, consumedPct)}%` }}
-                        />
-                      )}
-                      {burnedPct > 0 && (
-                        <div
-                          className="w-2.5 rounded-t-[5px] bg-[#5CD685] transition-all"
-                          style={{ height: `${Math.max(5, burnedPct)}%` }}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+        <div className="relative">
+          <div
+            className={`space-y-4 transition-all duration-300 ${
+              analyticsStatus.isBlurred ? 'blur-sm pointer-events-none select-none opacity-60' : ''
+            }`}
+          >
+            {/* 3-Column KPI Header: Consumed / Burned / Energy */}
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <span className="block text-[12px] font-medium text-[#71717A]">Consumed</span>
+                <p className="mt-0.5 flex items-baseline gap-1">
+                  <span className="font-display text-[20px] font-extrabold text-[#111111] tabular-nums">
+                    {energySeries.totalConsumed.toLocaleString('en-IN')}
+                  </span>
+                  <span className="text-[11.5px] text-[#71717A]">cals</span>
+                </p>
+              </div>
+              <div>
+                <span className="block text-[12px] font-medium text-[#71717A]">Burned</span>
+                <p className="mt-0.5 flex items-baseline gap-1">
+                  <span className="font-display text-[20px] font-extrabold text-[#111111] tabular-nums">
+                    {energySeries.totalBurned.toLocaleString('en-IN')}
+                  </span>
+                  <span className="text-[11.5px] text-[#71717A]">cals</span>
+                </p>
+              </div>
+              <div>
+                <span className="block text-[12px] font-medium text-[#71717A]">Energy</span>
+                <p className="mt-0.5 flex items-baseline gap-1">
+                  <span className="font-display text-[20px] font-extrabold text-[#111111] tabular-nums">
+                    {energySeries.netEnergy.toLocaleString('en-IN')}
+                  </span>
+                  <span className="text-[11.5px] text-[#71717A]">cals</span>
+                </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-7 gap-1 text-center mt-2.5 text-[12.5px] font-medium text-[#71717A]">
-              {energySeries.days.map((d) => (
-                <span key={d.dateKey}>{d.dayShort}</span>
-              ))}
+            {/* Grouped Consumed vs Burned Chart */}
+            <div className="flex items-stretch gap-2.5 pt-1">
+              <div className="flex flex-col justify-between text-right py-1 text-[12.5px] font-mono text-[#71717A] tabular-nums w-[40px] shrink-0 h-[142px]">
+                {energyYTicks.map((t, i) => (
+                  <span key={`${t}-${i}`} className="leading-none">
+                    {t}
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex-1 min-w-0">
+                <div className="relative h-[142px]">
+                  {[0, 25, 50, 75, 100].map((pct) => (
+                    <div
+                      key={pct}
+                      aria-hidden="true"
+                      className="absolute inset-x-0 border-t border-dashed border-[#D4D4D8]"
+                      style={{ top: `${pct}%` }}
+                    />
+                  ))}
+
+                  <div className="relative z-10 h-full grid grid-cols-7 gap-1.5 items-end px-0.5">
+                    {energySeries.days.map((day) => {
+                      const consumedPct = Math.min(100, (day.calories / energyMaxY) * 100);
+                      const burnedPct = Math.min(100, (day.burnedKcal / energyMaxY) * 100);
+                      return (
+                        <div
+                          key={day.dateKey}
+                          className="h-full flex items-end justify-center gap-[3px]"
+                          title={`${day.dayShort}: ${day.calories} consumed, ${day.burnedKcal} burned`}
+                        >
+                          {consumedPct > 0 && (
+                            <div
+                              className="w-2.5 rounded-t-[5px] bg-[#E6A26E] transition-all"
+                              style={{ height: `${Math.max(5, consumedPct)}%` }}
+                            />
+                          )}
+                          {burnedPct > 0 && (
+                            <div
+                              className="w-2.5 rounded-t-[5px] bg-[#5CD685] transition-all"
+                              style={{ height: `${Math.max(5, burnedPct)}%` }}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1 text-center mt-2.5 text-[12.5px] font-medium text-[#71717A]">
+                  {energySeries.days.map((d) => (
+                    <span key={d.dateKey}>{d.dayShort}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Consumed / Burned Legend */}
+            <div className="flex items-center justify-center gap-7 text-[12.5px] font-medium text-[#52525B]">
+              <span className="inline-flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#E6A26E]" />
+                <span>Consumed</span>
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#5CD685]" />
+                <span>Burned</span>
+              </span>
+            </div>
+
+            {/* Week Filter Tabs */}
+            <div
+              role="tablist"
+              aria-label="Weekly energy week filter"
+              className="grid grid-cols-4 gap-1 rounded-[16px] bg-[#F4F5F7] p-1"
+            >
+              {WEEK_TABS.map((tab) => {
+                const active = energyWeekOffset === tab.offset;
+                return (
+                  <button
+                    key={tab.label}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setEnergyWeekOffset(tab.offset)}
+                    className={`h-9 rounded-[12px] text-[12px] font-semibold transition-all whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-[#111111] shadow-[0_2px_8px_rgba(17,17,17,0.08)]'
+                        : 'text-[#52525B] hover:text-[#111111]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
-        </div>
 
-        {/* Consumed / Burned Legend */}
-        <div className="flex items-center justify-center gap-7 text-[12.5px] font-medium text-[#52525B]">
-          <span className="inline-flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#E6A26E]" />
-            <span>Consumed</span>
-          </span>
-          <span className="inline-flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#5CD685]" />
-            <span>Burned</span>
-          </span>
-        </div>
-
-        {/* Week Filter Tabs */}
-        <div
-          role="tablist"
-          aria-label="Weekly energy week filter"
-          className="grid grid-cols-4 gap-1 rounded-[16px] bg-[#F4F5F7] p-1"
-        >
-          {WEEK_TABS.map((tab) => {
-            const active = energyWeekOffset === tab.offset;
-            return (
-              <button
-                key={tab.label}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setEnergyWeekOffset(tab.offset)}
-                className={`h-9 rounded-[12px] text-[12px] font-semibold transition-all whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-[#111111] shadow-[0_2px_8px_rgba(17,17,17,0.08)]'
-                    : 'text-[#52525B] hover:text-[#111111]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+          {analyticsStatus.isBlurred && (
+            <div
+              data-testid="analytics-energy-blur-overlay"
+              style={{ backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)' }}
+              className="absolute inset-0 z-20 bg-white/60 rounded-[18px] flex items-center justify-center p-2"
+            >
+              <div className="w-full max-w-[270px] rounded-[20px] bg-white/95 border border-[#E5E7EB] shadow-[0_12px_30px_rgba(17,17,17,0.12)] p-4 text-center space-y-2.5">
+                <span className="w-9 h-9 rounded-full bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+                  <Lock className="w-4 h-4" />
+                </span>
+                <div>
+                  <p className="font-display font-bold text-[14px] text-[#111827]">
+                    Daily viewing time ended
+                  </p>
+                  <p className="text-[11.5px] text-[#6B7280] mt-0.5 leading-snug">
+                    {analyticsStatus.expiresDescription}. Upgrade to Pro or Elite for 24/7 no-blur access.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenPricing}
+                  className="w-full h-9 rounded-full bg-[#111827] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#1F2937]"
+                >
+                  <Crown className="w-3.5 h-3.5 text-[#FBBF24]" />
+                  <span>Unlock 24/7 Analytics</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
       )}
@@ -1596,43 +1797,87 @@ export function ProgressView({
         aria-label="Expenditure Changes"
         className="rounded-[24px] bg-white shadow-[0_8px_24px_rgba(17,17,17,0.05)] border border-black/[0.04] p-5 space-y-3.5"
       >
-        <h2 className="font-display text-[18px] font-bold text-[#111111]">Expenditure Changes</h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 className="font-display text-[18px] font-bold text-[#111111]">Expenditure Changes</h2>
+          <span
+            data-testid="analytics-expenditure-window-badge"
+            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 tabular-nums ${
+              analyticsStatus.isBlurred
+                ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                : analyticsStatus.isUnlimited
+                  ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                  : 'bg-[#F8F9FA] text-[#374151] border border-[#E5E7EB]'
+            }`}
+          >
+            <Clock className="w-2.5 h-2.5 shrink-0" />
+            <span>{analyticsStatus.badgeText}</span>
+          </span>
+        </div>
 
-        <div className="space-y-3">
-          {expenditureChanges.map((row) => (
-            <div
-              key={row.label}
-              className="grid grid-cols-[72px_1fr_auto] items-center gap-3 text-[13.5px]"
-            >
-              <span className="font-medium text-[#52525B]">{row.label}</span>
-              <div className="flex items-center">
-                <span className="h-[3px] w-7 rounded-full bg-[#E6A26E]" />
+        <div className="relative">
+          <div
+            className={`space-y-3 transition-all duration-300 ${
+              analyticsStatus.isBlurred ? 'blur-sm pointer-events-none select-none opacity-60' : ''
+            }`}
+          >
+            {expenditureChanges.map((row) => (
+              <div
+                key={row.label}
+                className="grid grid-cols-[72px_1fr_auto] items-center gap-3 text-[13.5px]"
+              >
+                <span className="font-medium text-[#52525B]">{row.label}</span>
+                <div className="flex items-center">
+                  <span className="h-[3px] w-7 rounded-full bg-[#E6A26E]" />
+                </div>
+                <div className="flex items-center justify-end gap-2 tabular-nums">
+                  <span className="font-bold text-[#111111]">
+                    {Math.abs(row.deltaKcal).toFixed(1)} Kcal
+                  </span>
+                  {row.direction === 'none' && (
+                    <span className="inline-flex items-center gap-1 text-[#71717A] text-[13px] min-w-[86px] justify-end">
+                      <ArrowRight className="w-3.5 h-3.5 text-[#E6A26E]" />
+                      <span>No change</span>
+                    </span>
+                  )}
+                  {row.direction === 'up' && (
+                    <span className="inline-flex items-center gap-1 text-[#059669] text-[13px] font-semibold min-w-[86px] justify-end">
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <span>Higher</span>
+                    </span>
+                  )}
+                  {row.direction === 'down' && (
+                    <span className="inline-flex items-center gap-1 text-[#D97706] text-[13px] font-semibold min-w-[86px] justify-end">
+                      <ArrowDownRight className="w-3.5 h-3.5" />
+                      <span>Lower</span>
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center justify-end gap-2 tabular-nums">
-                <span className="font-bold text-[#111111]">
-                  {Math.abs(row.deltaKcal).toFixed(1)} Kcal
-                </span>
-                {row.direction === 'none' && (
-                  <span className="inline-flex items-center gap-1 text-[#71717A] text-[13px] min-w-[86px] justify-end">
-                    <ArrowRight className="w-3.5 h-3.5 text-[#E6A26E]" />
-                    <span>No change</span>
-                  </span>
-                )}
-                {row.direction === 'up' && (
-                  <span className="inline-flex items-center gap-1 text-[#059669] text-[13px] font-semibold min-w-[86px] justify-end">
-                    <ArrowUpRight className="w-3.5 h-3.5" />
-                    <span>Higher</span>
-                  </span>
-                )}
-                {row.direction === 'down' && (
-                  <span className="inline-flex items-center gap-1 text-[#D97706] text-[13px] font-semibold min-w-[86px] justify-end">
-                    <ArrowDownRight className="w-3.5 h-3.5" />
-                    <span>Lower</span>
-                  </span>
-                )}
+            ))}
+          </div>
+
+          {analyticsStatus.isBlurred && (
+            <div
+              data-testid="analytics-expenditure-blur-overlay"
+              style={{ backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)' }}
+              className="absolute inset-0 z-10 bg-white/60 rounded-[18px] flex items-center justify-center p-1"
+            >
+              <div className="w-full max-w-[270px] rounded-[18px] bg-white/95 border border-[#E5E7EB] shadow-[0_10px_28px_rgba(17,17,17,0.12)] px-4 py-3 text-center space-y-2">
+                <p className="font-display font-bold text-[13.5px] text-[#111827] inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#DC2626]" />
+                  <span>Daily viewing time ended</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenPricing}
+                  className="w-full h-8 rounded-full bg-[#111827] text-white text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#1F2937]"
+                >
+                  <Crown className="w-3 h-3 text-[#FBBF24]" />
+                  <span>Unlock 24/7 Analytics</span>
+                </button>
               </div>
             </div>
-          ))}
+          )}
         </div>
       </section>
       )}
@@ -1644,7 +1889,22 @@ export function ProgressView({
         className="rounded-[24px] bg-white shadow-[0_8px_24px_rgba(17,17,17,0.05)] border border-black/[0.04] p-5 space-y-4"
       >
         <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-[19px] font-bold text-[#111111]">Your BMI</h2>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="font-display text-[19px] font-bold text-[#111111]">Your BMI</h2>
+            <span
+              data-testid="analytics-bmi-window-badge"
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 tabular-nums ${
+                analyticsStatus.isBlurred
+                  ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                  : analyticsStatus.isUnlimited
+                    ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                    : 'bg-[#F8F9FA] text-[#374151] border border-[#E5E7EB]'
+              }`}
+            >
+              <Clock className="w-2.5 h-2.5 shrink-0" />
+              <span>{analyticsStatus.badgeText}</span>
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => setBmiHelpOpen(true)}
@@ -1655,53 +1915,84 @@ export function ProgressView({
           </button>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <span className="font-display text-[32px] font-extrabold text-[#111111] tabular-nums leading-none">
-            {liveBmi.bmi.toFixed(2)}
-          </span>
-          <span className="text-[14px] text-[#52525B]">Your weight is</span>
-          <span
-            className="px-3 py-1 rounded-full text-[12.5px] font-bold leading-none"
-            style={{ backgroundColor: liveBmi.badgeBg, color: liveBmi.badgeText }}
+        <div className="relative">
+          <div
+            className={`space-y-4 transition-all duration-300 ${
+              analyticsStatus.isBlurred ? 'blur-sm pointer-events-none select-none opacity-60' : ''
+            }`}
           >
-            {liveBmi.status}
-          </span>
-        </div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="font-display text-[32px] font-extrabold text-[#111111] tabular-nums leading-none">
+                {liveBmi.bmi.toFixed(2)}
+              </span>
+              <span className="text-[14px] text-[#52525B]">Your weight is</span>
+              <span
+                className="px-3 py-1 rounded-full text-[12.5px] font-bold leading-none"
+                style={{ backgroundColor: liveBmi.badgeBg, color: liveBmi.badgeText }}
+              >
+                {liveBmi.status}
+              </span>
+            </div>
 
-        {/* Multi-color Spectrum Bar with Active Vertical Marker */}
-        <div className="relative pt-2 pb-1">
-          <div
-            className="h-[10px] w-full rounded-full"
-            style={{
-              background:
-                'linear-gradient(90deg, #0EA5E9 0%, #10B981 28%, #22C55E 48%, #FACC15 65%, #F97316 82%, #EF4444 100%)',
-            }}
-          />
-          <div
-            aria-label={`BMI marker at ${liveBmi.bmi.toFixed(2)}`}
-            className="absolute top-0.5 -translate-x-1/2 w-[3.5px] h-[22px] rounded-full bg-[#18181B] shadow-xs transition-all duration-500"
-            style={{ left: `${liveBmi.markerPercent}%` }}
-          />
-        </div>
+            {/* Multi-color Spectrum Bar with Active Vertical Marker */}
+            <div className="relative pt-2 pb-1">
+              <div
+                className="h-[10px] w-full rounded-full"
+                style={{
+                  background:
+                    'linear-gradient(90deg, #0EA5E9 0%, #10B981 28%, #22C55E 48%, #FACC15 65%, #F97316 82%, #EF4444 100%)',
+                }}
+              />
+              <div
+                aria-label={`BMI marker at ${liveBmi.bmi.toFixed(2)}`}
+                className="absolute top-0.5 -translate-x-1/2 w-[3.5px] h-[22px] rounded-full bg-[#18181B] shadow-xs transition-all duration-500"
+                style={{ left: `${liveBmi.markerPercent}%` }}
+              />
+            </div>
 
-        {/* 4-Category Spectrum Legend */}
-        <div className="flex items-center justify-between gap-1 pt-0.5 text-[11px] text-[#52525B] whitespace-nowrap">
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#0EA5E9] shrink-0" />
-            <span>Underweight</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E] shrink-0" />
-            <span>Healthy</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B] shrink-0" />
-            <span>Overweight</span>
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] shrink-0" />
-            <span>Obese</span>
-          </span>
+            {/* 4-Category Spectrum Legend */}
+            <div className="flex items-center justify-between gap-1 pt-0.5 text-[11px] text-[#52525B] whitespace-nowrap">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#0EA5E9] shrink-0" />
+                <span>Underweight</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E] shrink-0" />
+                <span>Healthy</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#F59E0B] shrink-0" />
+                <span>Overweight</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444] shrink-0" />
+                <span>Obese</span>
+              </span>
+            </div>
+          </div>
+
+          {analyticsStatus.isBlurred && (
+            <div
+              data-testid="analytics-bmi-blur-overlay"
+              style={{ backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)' }}
+              className="absolute inset-0 z-10 bg-white/60 rounded-[18px] flex items-center justify-center p-1"
+            >
+              <div className="w-full max-w-[270px] rounded-[18px] bg-white/95 border border-[#E5E7EB] shadow-[0_10px_28px_rgba(17,17,17,0.12)] px-4 py-3 text-center space-y-2">
+                <p className="font-display font-bold text-[13.5px] text-[#111827] inline-flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-[#DC2626]" />
+                  <span>Daily viewing time ended</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenPricing}
+                  className="w-full h-8 rounded-full bg-[#111827] text-white text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#1F2937]"
+                >
+                  <Crown className="w-3 h-3 text-[#FBBF24]" />
+                  <span>Unlock 24/7 Analytics</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </section>
       )}
@@ -2039,7 +2330,7 @@ export function ProgressView({
               </div>
               <button
                 type="button"
-                onClick={() => setUploadPhotoModalOpen(true)}
+                onClick={openUploadPhotoModal}
                 aria-label="Upload another progress photo"
                 className="w-10 h-10 rounded-full bg-white shadow-xs border border-black/[0.06] flex items-center justify-center text-[#111111]"
               >
@@ -2208,7 +2499,7 @@ export function ProgressView({
 
                   <button
                     type="button"
-                    onClick={() => setUploadPhotoModalOpen(true)}
+                    onClick={openUploadPhotoModal}
                     className="w-[68px] h-[88px] rounded-[14px] border-2 border-dashed border-[#D4D4D8] bg-white flex flex-col items-center justify-center gap-1 text-[#52525B] shrink-0 hover:border-[#18181B] hover:text-[#111111]"
                   >
                     <Plus className="w-4 h-4" />

@@ -67,22 +67,27 @@ test('validateBase64ImagePayload rejects >5MB decoded payloads and bad MIME type
   assert.equal(resOver.ok, false);
 });
 
-test('resolveAuthoritativePlanPrice strictly enforces canonical INR prices (300/3000/500/4500)', () => {
-  const bMo = resolveAuthoritativePlanPrice('basic', 'monthly');
-  assert.equal(bMo.ok, true);
-  if (bMo.ok) assert.equal(bMo.amountInr, 300);
+test('resolveAuthoritativePlanPrice strictly enforces canonical INR prices (300/500/3000/4500)', () => {
+  const sMo = resolveAuthoritativePlanPrice('starter', 'monthly');
+  assert.equal(sMo.ok, true);
+  if (sMo.ok) assert.equal(sMo.amountInr, 300);
 
-  const bYr = resolveAuthoritativePlanPrice('basic', 'yearly');
-  assert.equal(bYr.ok, true);
-  if (bYr.ok) assert.equal(bYr.amountInr, 3000);
-
-  const pMo = resolveAuthoritativePlanPrice('pro', 'monthly');
-  assert.equal(pMo.ok, true);
-  if (pMo.ok) assert.equal(pMo.amountInr, 500);
+  const plMo = resolveAuthoritativePlanPrice('plus', 'monthly');
+  assert.equal(plMo.ok, true);
+  if (plMo.ok) assert.equal(plMo.amountInr, 500);
 
   const pYr = resolveAuthoritativePlanPrice('pro', 'yearly');
   assert.equal(pYr.ok, true);
-  if (pYr.ok) assert.equal(pYr.amountInr, 4500);
+  if (pYr.ok) assert.equal(pYr.amountInr, 3000);
+
+  const eYr = resolveAuthoritativePlanPrice('elite', 'yearly');
+  assert.equal(eYr.ok, true);
+  if (eYr.ok) assert.equal(eYr.amountInr, 4500);
+
+  // Legacy 'basic' alias remains supported safely
+  const bYr = resolveAuthoritativePlanPrice('basic', 'yearly');
+  assert.equal(bYr.ok, true);
+  if (bYr.ok) assert.equal(bYr.amountInr, 3000);
 
   assert.equal(resolveAuthoritativePlanPrice('enterprise', 'monthly').ok, false);
   assert.equal(resolveAuthoritativePlanPrice('pro', 'lifetime').ok, false);
@@ -102,11 +107,19 @@ test('canAccountClaimFreeTrial enforces strictly one free trial per account', ()
     false,
   );
   assert.equal(
-    canAccountClaimFreeTrial({ tier: 'basic', trialUsed: true, hasChosenPlan: true }),
+    canAccountClaimFreeTrial({ tier: 'starter', trialUsed: true, hasChosenPlan: true }),
+    false,
+  );
+  assert.equal(
+    canAccountClaimFreeTrial({ tier: 'plus', trialUsed: true, hasChosenPlan: true }),
     false,
   );
   assert.equal(
     canAccountClaimFreeTrial({ tier: 'pro', trialUsed: true, hasChosenPlan: true }),
+    false,
+  );
+  assert.equal(
+    canAccountClaimFreeTrial({ tier: 'elite', trialUsed: true, hasChosenPlan: true }),
     false,
   );
 });

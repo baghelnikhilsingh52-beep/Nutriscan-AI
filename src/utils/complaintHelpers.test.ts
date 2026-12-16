@@ -54,10 +54,10 @@ test('complaint categories include all 5 required categories', () => {
 
 test('FormSubmit complaint payload formats exact subject and attaches full user context', () => {
   const payload = buildFormSubmitComplaintPayload(SAMPLE_COMPLAINTS[0]);
-  assert.equal(payload._subject, 'NutriScan AI App Complaint — Scanner Issue');
+  assert.equal(payload._subject, 'HealthNutri AI App Complaint — Scanner Issue');
   assert.equal(
     buildFormSubmitComplaintSubject('Payment / Plan Issue'),
-    'NutriScan AI App Complaint — Payment / Plan Issue',
+    'HealthNutri AI App Complaint — Payment / Plan Issue',
   );
   assert.equal(payload.user_name, 'Aarav Sharma');
   assert.equal(payload.user_email, 'aarav@example.com');

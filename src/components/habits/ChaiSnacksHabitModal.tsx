@@ -67,6 +67,12 @@ import {
 } from '../../utils/habitTrackerEngine';
 import { SmartBuyListModal } from '../encyclopedia/SmartBuyListModal';
 import { FoodTimingGuidePanel } from './FoodTimingGuidePanel';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
+import {
+  canStepHabitCounter,
+  countActiveHabitsInLog,
+  getUsageLimitsForTier,
+} from '../../utils/usageLimitsEngine';
 
 interface ChaiSnacksHabitModalProps {
   account: UserAccount;
@@ -81,6 +87,8 @@ export function ChaiSnacksHabitModal({
   onClose,
   onHabitLogChanged,
 }: ChaiSnacksHabitModalProps) {
+  const { effectiveTier, showUpgradePrompt } = useUsageQuota();
+  const habitLimit = getUsageLimitsForTier(effectiveTier).habitsSelectedCount;
   const todayKey = useMemo(() => getLocalDateKey(new Date()), []);
   const [activeTab, setActiveTab] = useState<'counters' | 'timing'>('counters');
   const [selectedDateKey, setSelectedDateKey] = useState<string>(initialDateKey || todayKey);
@@ -225,7 +233,22 @@ export function ChaiSnacksHabitModal({
     }
   };
 
+  const activeHabitsCount = useMemo(() => countActiveHabitsInLog(habitLog), [habitLog]);
+
   const handleStep = (key: HabitCounterKey, delta: number) => {
+    const check = canStepHabitCounter(
+      activeHabitsCount,
+      habitLog[key] ?? 0,
+      delta,
+      effectiveTier,
+    );
+    if (!check.allowed) {
+      showUpgradePrompt(
+        'Habit Tracker Limit Reached',
+        check.reason ?? 'Upgrade your plan to track more daily habits.',
+      );
+      return;
+    }
     commitHabitLog(stepHabitCounter(habitLog, key, delta));
   };
 
@@ -305,7 +328,9 @@ export function ChaiSnacksHabitModal({
                 Chai, Snacks &amp; Habits
               </h1>
               <p className="text-[11px] text-[#6B7280] truncate">
-                9 Daily Counters · Smart Indian Swaps
+                {Number.isFinite(habitLimit)
+                  ? `${activeHabitsCount}/${habitLimit} active habits · Smart Indian Swaps`
+                  : '9 Daily Counters · Smart Indian Swaps'}
               </p>
             </div>
           </div>
@@ -461,12 +486,17 @@ export function ChaiSnacksHabitModal({
 
           {/* SECTION 1: 9 ONE-TAP DAILY HABIT COUNTERS */}
           <section aria-label="9 daily food habit counters" className="space-y-3">
-            <div className="flex items-center justify-between px-1">
+            <div className="flex items-center justify-between px-1 gap-2">
               <h2 className="font-display font-bold text-[15px] text-[#111827]">
                 9 Daily Habit Counters
               </h2>
-              <span className="text-[11px] font-semibold text-[#10B981]">
-                Auto-saved per day
+              <span
+                data-testid="habits-quota-pill"
+                className="px-2.5 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[11px] font-semibold text-[#374151] tabular-nums"
+              >
+                {Number.isFinite(habitLimit)
+                  ? `${activeHabitsCount}/${habitLimit} habits`
+                  : 'All 9 habits'}
               </span>
             </div>
 

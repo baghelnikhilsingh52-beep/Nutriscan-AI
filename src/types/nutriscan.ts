@@ -113,7 +113,14 @@ export interface NutritionTargets {
   bmiStatus: 'Underweight' | 'Healthy' | 'Overweight' | 'Obese';
 }
 
-export type PlanTier = 'trial_active' | 'trial_expired' | 'basic' | 'pro';
+export type PaidPlanId = 'starter' | 'plus' | 'pro' | 'elite';
+
+export type PlanTier =
+  | PaidPlanId
+  | 'trial_active'
+  | 'trial_expired'
+  | 'basic';
+
 export type BillingCycle = 'trial' | 'monthly' | 'yearly';
 
 export interface SubscriptionState {
@@ -127,6 +134,42 @@ export interface SubscriptionState {
   planExpiresAt: string;
   paymentMethod?: string;
   trialUsed?: boolean;
+}
+
+export type UsageCounterKey =
+  | 'scansUsed'
+  | 'aiQuestionsUsed'
+  | 'encyclopediaItemsOpened'
+  | 'localShopsUsed'
+  | 'onlineShopsUsed'
+  | 'bodyChecksUsed'
+  | 'mealSlotsUsed'
+  | 'reportsUsed'
+  | 'fitnessChecksUsed'
+  | 'aiKitchenUsed'
+  | 'habitsSelectedCount'
+  | 'groupsJoinedCount'
+  | 'progressPhotosCount';
+
+export interface UserUsageRecord {
+  uid: string;
+  dateKey: string; // YYYY-MM-DD
+  scansUsed: number;
+  aiQuestionsUsed: number;
+  encyclopediaItemsOpened: number;
+  localShopsUsed: number;
+  onlineShopsUsed: number;
+  bodyChecksUsed: number;
+  mealSlotsUsed: number;
+  reportsUsed: number;
+  fitnessChecksUsed: number;
+  aiKitchenUsed: number;
+  habitsSelectedCount: number;
+  groupsJoinedCount: number;
+  progressPhotosCount: number;
+  micronutrientsFirstOpenedAt: string | null;
+  analyticsFirstOpenedAt: string | null;
+  updatedAtIso: string;
 }
 
 export interface MealMicronutrients {
@@ -387,6 +430,8 @@ export interface AiCoachMessage {
   role: 'user' | 'coach';
   text: string;
   sources?: AiCoachGroundingSource[];
+  grounded?: boolean;
+  model?: string;
   timestampLabel: string;
   isError?: boolean;
 }

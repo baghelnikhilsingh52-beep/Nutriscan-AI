@@ -1,16 +1,53 @@
 import { useState } from 'react';
 
+export const BRAND_LOGO_SRC = '/assets/aistudio/ai_wellness_thali_icon_b37679_d123742b.png';
+
+let cachedLogoDataUrl: string | null = null;
+
+/**
+ * Loads the official HealthNutri AI logo as a PNG data URL in the browser
+ * so jsPDF reports embed the exact same brand emblem.
+ */
+export async function loadBrandLogoDataUrl(): Promise<string | null> {
+  if (cachedLogoDataUrl) return cachedLogoDataUrl;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const size = 128;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, size, size);
+        cachedLogoDataUrl = canvas.toDataURL('image/png');
+        resolve(cachedLogoDataUrl);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = BRAND_LOGO_SRC;
+  });
+}
+
 interface BrandLogoProps {
   variant?: 'hero' | 'header' | 'compact' | 'svg';
   size?: 'sm' | 'md' | 'lg';
+  tone?: 'light' | 'dark' | 'gold';
   showWordmark?: boolean;
 }
 
 /**
- * Custom minimalist geometric SVG brand emblem:
- * Fresh emerald green leaf (#10B981) merged with a circular plate arc (#18181B) and warm gold AI accent dot (#D97706).
+ * Fallback vector emblem used only if the official PNG logo fails to load.
  */
-export function NutriScanSvgMark({ className = 'w-7 h-7' }: { className?: string }) {
+export function HealthNutriSvgMark({ className = 'w-7 h-7' }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 40 40"
@@ -55,50 +92,40 @@ export function NutriScanSvgMark({ className = 'w-7 h-7' }: { className?: string
 export function BrandLogo({
   variant = 'header',
   size = 'md',
+  tone = 'light',
   showWordmark = true,
 }: BrandLogoProps) {
   const [imgError, setImgError] = useState(false);
 
-  if (variant === 'svg') {
-    return (
-      <div className="inline-flex items-center gap-2.5">
-        <div className="w-9 h-9 rounded-2xl bg-white border border-black/[0.08] shadow-xs flex items-center justify-center shrink-0">
-          <NutriScanSvgMark className="w-6 h-6" />
-        </div>
-        {showWordmark && (
-          <span className="font-display font-bold text-[17px] tracking-tight text-[#111111] whitespace-nowrap">
-            NutriScan <span className="text-[#10B981]">AI</span>
-          </span>
-        )}
-      </div>
-    );
-  }
+  const wordmarkTextClass =
+    tone === 'dark' || tone === 'gold' ? 'text-[#FAF6EE]' : 'text-[#111111]';
+  const aiAccentClass =
+    tone === 'gold'
+      ? 'text-[#E6C86E]'
+      : tone === 'dark'
+        ? 'text-[#34D399]'
+        : 'text-[#10B981]';
 
   if (variant === 'hero') {
     return (
       <div className="flex flex-col items-center gap-2.5">
-        <div className="relative flex items-center justify-center">
-          <div className="w-16 h-16 rounded-[20px] bg-white p-1 shadow-[0_10px_28px_rgba(17,17,17,0.08)] border border-black/[0.06] overflow-hidden flex items-center justify-center">
-            {!imgError ? (
-              <img
-                src="/assets/aistudio/ai_wellness_thali_icon_b37679_d123742b.png"
-                alt="NutriScan AI official logo"
-                referrerPolicy="no-referrer"
-                onError={() => setImgError(true)}
-                className="w-full h-full object-cover rounded-[16px]"
-              />
-            ) : (
-              <NutriScanSvgMark className="w-10 h-10" />
-            )}
-          </div>
-          <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-white shadow-sm border border-black/[0.06] flex items-center justify-center">
-            <NutriScanSvgMark className="w-4 h-4" />
-          </div>
+        <div className="w-16 h-16 rounded-[20px] bg-white p-1 shadow-[0_10px_28px_rgba(17,17,17,0.08)] border border-black/[0.06] overflow-hidden flex items-center justify-center">
+          {!imgError ? (
+            <img
+              src={BRAND_LOGO_SRC}
+              alt="HealthNutri AI official logo"
+              referrerPolicy="no-referrer"
+              onError={() => setImgError(true)}
+              className="w-full h-full object-cover rounded-[16px]"
+            />
+          ) : (
+            <HealthNutriSvgMark className="w-10 h-10" />
+          )}
         </div>
         {showWordmark && (
           <div className="flex items-center gap-1.5">
-            <span className="font-display font-bold text-[18px] tracking-tight text-[#111111]">
-              NutriScan <span className="text-[#10B981]">AI</span>
+            <span className={`font-display font-bold text-[18px] tracking-tight ${wordmarkTextClass}`}>
+              HealthNutri <span className={aiAccentClass}>AI</span>
             </span>
           </div>
         )}
@@ -106,29 +133,43 @@ export function BrandLogo({
     );
   }
 
-  const dim = size === 'sm' ? 'w-8 h-8 rounded-[10px]' : size === 'lg' ? 'w-12 h-12 rounded-[15px]' : 'w-10 h-10 rounded-[13px]';
+  const dim =
+    size === 'sm'
+      ? 'w-8 h-8 rounded-[10px]'
+      : size === 'lg'
+        ? 'w-12 h-12 rounded-[15px]'
+        : 'w-10 h-10 rounded-[13px]';
+
+  const frameClass =
+    tone === 'gold'
+      ? `${dim} p-[1.5px] bg-gradient-to-br from-[#F3DF9A] via-[#D4AF37] to-[#7D631C] shadow-[0_6px_20px_rgba(212,175,55,0.22)] overflow-hidden flex items-center justify-center shrink-0`
+      : tone === 'dark'
+        ? `${dim} bg-white/95 p-0.5 shadow-[0_0_16px_rgba(16,185,129,0.35)] border border-white/25 overflow-hidden flex items-center justify-center shrink-0`
+        : `${dim} bg-white p-0.5 shadow-[0_4px_14px_rgba(17,17,17,0.08)] border border-black/[0.06] overflow-hidden flex items-center justify-center shrink-0`;
 
   return (
     <div className="inline-flex items-center gap-2.5 shrink-0">
-      <div
-        className={`${dim} bg-white p-0.5 shadow-[0_4px_14px_rgba(17,17,17,0.08)] border border-black/[0.06] overflow-hidden flex items-center justify-center shrink-0`}
-      >
+      <div className={frameClass}>
         {!imgError ? (
           <img
-            src="/assets/aistudio/ai_wellness_thali_icon_b37679_d123742b.png"
-            alt="NutriScan AI logo"
+            src={BRAND_LOGO_SRC}
+            alt="HealthNutri AI logo"
             referrerPolicy="no-referrer"
             onError={() => setImgError(true)}
-            className="w-full h-full object-cover rounded-[10px]"
+            className={`w-full h-full object-cover ${size === 'sm' ? 'rounded-[8px]' : 'rounded-[10px]'}`}
           />
         ) : (
-          <NutriScanSvgMark className="w-6 h-6" />
+          <HealthNutriSvgMark className={size === 'sm' ? 'w-5 h-5' : 'w-6 h-6'} />
         )}
       </div>
       {showWordmark && (
         <div className="flex items-center gap-1.5 whitespace-nowrap">
-          <span className="font-display font-bold text-[16px] tracking-tight text-[#111111]">
-            NutriScan <span className="text-[#10B981]">AI</span>
+          <span
+            className={`font-display font-bold ${
+              size === 'sm' ? 'text-[16px]' : 'text-[17px]'
+            } tracking-tight ${wordmarkTextClass}`}
+          >
+            HealthNutri <span className={aiAccentClass}>AI</span>
           </span>
         </div>
       )}

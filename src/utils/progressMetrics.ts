@@ -98,7 +98,7 @@ export function evaluateEarnedBadges(input: BadgeEvaluationInput): {
     {
       id: 'first_scan',
       title: 'First Scan',
-      description: 'Log your very first Indian meal with NutriScan AI.',
+      description: 'Log your very first Indian meal with HealthNutri AI.',
       unlocked: input.totalMealsLogged >= 1,
       progressText: input.totalMealsLogged >= 1 ? 'Unlocked' : '0 / 1 meal',
       accentColor: '#10B981',

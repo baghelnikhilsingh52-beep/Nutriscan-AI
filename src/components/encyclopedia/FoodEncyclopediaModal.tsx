@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Apple,
   ArrowLeft,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -19,6 +21,8 @@ import {
   Package,
   RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   ShoppingBag,
   Soup,
   Sparkles,
@@ -65,6 +69,7 @@ import {
   ENCYCLOPEDIA_REGIONS,
   encyclopediaItemToLoggedMeal,
   filterEncyclopediaFoods,
+  scoreFoodSearchMatch,
 } from '../../utils/foodEncyclopediaEngine';
 import {
   getFitnessActivityById,
@@ -74,7 +79,13 @@ import {
   WORKOUT_FILTER_OPTIONS,
   type WorkoutTimingFilter,
 } from '../../utils/holisticSyncEngine';
+import { loadLocalFoodRiskProfile } from '../../services/foodRiskProfileService';
+import {
+  evaluateEncyclopediaItemPersonalMatch,
+  type UserFoodRiskProfile,
+} from '../../utils/foodRiskAnalyzerEngine';
 import { resolveFoodTimingForItem } from '../../utils/foodTimingEngine';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
 import { FoodTimingGuidePanel } from '../habits/FoodTimingGuidePanel';
 import { CATEGORY_FALLBACK_PHOTO } from './foodCategoryImages';
 import { FoodDetailSheet } from './FoodDetailSheet';
@@ -83,6 +94,7 @@ import { SmartBuyListModal } from './SmartBuyListModal';
 interface FoodEncyclopediaModalProps {
   account: UserAccount;
   activeActivityId?: FitnessActivityId;
+  riskProfile?: UserFoodRiskProfile;
   onClose: () => void;
   onLogMeal: (meal: Omit<LoggedMeal, 'id'>) => void;
   onOpenAffordableProtein?: () => void;
@@ -158,10 +170,17 @@ function FssaiDot({ isVeg }: { isVeg: boolean }) {
 export function FoodEncyclopediaModal({
   account,
   activeActivityId,
+  riskProfile,
   onClose,
   onLogMeal,
   onOpenAffordableProtein,
 }: FoodEncyclopediaModalProps) {
+  const { getQuota, tryConsumeCounter } = useUsageQuota();
+  const encyclopediaQuota = getQuota('encyclopediaItemsOpened');
+  const activeRiskProfile = useMemo(
+    () => riskProfile ?? loadLocalFoodRiskProfile(account),
+    [riskProfile, account],
+  );
   const [activeViewTab, setActiveViewTab] = useState<'browse' | 'timing'>('browse');
   const [selectedCity, setSelectedCity] = useState<IndianCityOption>(() =>
     getSelectedCityForUser(account.id),
@@ -178,8 +197,12 @@ export function FoodEncyclopediaModal({
     getLocalCachedEncyclopediaFoods(),
   );
   const [liveLookupLoading, setLiveLookupLoading] = useState(false);
+  const [liveLookupQuery, setLiveLookupQuery] = useState<string | null>(null);
   const [liveLookupError, setLiveLookupError] = useState<string | null>(null);
   const [lastFetchedFoodId, setLastFetchedFoodId] = useState<string | null>(null);
+
+  const autoAttemptedQueriesRef = useRef<Set<string>>(new Set());
+  const autoLookupTimerRef = useRef<number | null>(null);
 
   const [query, setQuery] = useState('');
   const [activeLetter, setActiveLetter] = useState('All');
@@ -258,18 +281,22 @@ export function FoodEncyclopediaModal({
 
   const trimmedQuery = query.trim();
 
-  const hasExactCatalogMatch = useMemo(() => {
-    if (trimmedQuery.length < 2) return true;
-    const q = trimmedQuery.toLowerCase();
-    return allCatalogFoods.some(
-      (item) =>
-        item.foodName.toLowerCase() === q ||
-        item.regionalName.toLowerCase() === q ||
-        (item.searchAliases ?? []).some((alias) => alias.toLowerCase() === q),
-    );
+  const unfilteredQueryMatches = useMemo(() => {
+    if (!trimmedQuery) return allCatalogFoods;
+    return filterEncyclopediaFoods(allCatalogFoods, {
+      query: trimmedQuery,
+      letter: 'All',
+      category: 'All 8 Categories',
+      region: 'All',
+    });
   }, [allCatalogFoods, trimmedQuery]);
 
-  const showLiveLookupCard = trimmedQuery.length >= 2 && !hasExactCatalogMatch;
+  const hasStrongCatalogMatch = useMemo(() => {
+    if (trimmedQuery.length < 2) return true;
+    return allCatalogFoods.some((item) => scoreFoodSearchMatch(item, trimmedQuery) >= 75);
+  }, [allCatalogFoods, trimmedQuery]);
+
+  const showLiveLookupCard = trimmedQuery.length >= 2 && !hasStrongCatalogMatch;
 
   const filteredCities = useMemo(() => {
     const q = citySearch.trim().toLowerCase();
@@ -282,48 +309,104 @@ export function FoodEncyclopediaModal({
     );
   }, [citySearch]);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 2400);
-  };
+  }, []);
 
-  const handleLiveLookup = async () => {
-    const target = query.trim();
-    if (target.length < 2 || liveLookupLoading) return;
+  const handleLiveLookup = useCallback(
+    async (explicitQuery?: string) => {
+      const target = (explicitQuery ?? query).trim();
+      if (target.length < 2 || liveLookupLoading) return;
 
-    setLiveLookupLoading(true);
-    setLiveLookupError(null);
+      if (autoLookupTimerRef.current !== null) {
+        window.clearTimeout(autoLookupTimerRef.current);
+        autoLookupTimerRef.current = null;
+      }
 
-    try {
-      const result = await lookupLiveEncyclopediaFood(target, selectedCity.label, account.id);
-      setCachedAiFoods((prev) => {
-        const withoutDup = prev.filter(
-          (entry) =>
-            entry.id !== result.item.id &&
-            entry.foodName.toLowerCase() !== result.item.foodName.toLowerCase(),
-        );
-        return [result.item, ...withoutDup];
-      });
-      setLastFetchedFoodId(result.item.id);
-      // Clear restrictive filter pills so the newly fetched food card is immediately visible
-      setActiveLetter('All');
-      setActiveCategory('All 8 Categories');
-      setActiveRegion('All');
-      setActiveBodyGoal('All');
-      setRareOnly(false);
-      showToast(`Added ${result.item.foodName} to Food Encyclopedia`);
-    } catch (err) {
-      const message =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Live ICMR-NIN lookup failed — please check your connection or retry.';
-      setLiveLookupError(message);
-    } finally {
-      setLiveLookupLoading(false);
+      setLiveLookupLoading(true);
+      setLiveLookupQuery(target);
+      setLiveLookupError(null);
+
+      try {
+        const result = await lookupLiveEncyclopediaFood(target, selectedCity.label, account.id);
+        const targetLower = target.toLowerCase();
+        const existingAliases = result.item.searchAliases ?? [];
+        const hasAlias = existingAliases.some((a) => a.toLowerCase() === targetLower);
+        const enrichedItem: FoodEncyclopediaItem = hasAlias
+          ? result.item
+          : {
+              ...result.item,
+              searchAliases: [...existingAliases, targetLower],
+            };
+
+        setCachedAiFoods((prev) => {
+          const withoutDup = prev.filter(
+            (entry) =>
+              entry.id !== enrichedItem.id &&
+              entry.foodName.toLowerCase() !== enrichedItem.foodName.toLowerCase(),
+          );
+          return [enrichedItem, ...withoutDup];
+        });
+        setLastFetchedFoodId(enrichedItem.id);
+        // Clear restrictive filter pills so the newly fetched food card is immediately visible
+        setActiveLetter('All');
+        setActiveCategory('All 8 Categories');
+        setActiveRegion('All');
+        setActiveBodyGoal('All');
+        setWorkoutTiming('All');
+        setRareOnly(false);
+        showToast(`Added ${enrichedItem.foodName} to Food Encyclopedia`);
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Live ICMR-NIN lookup failed — please check your connection or retry.';
+        setLiveLookupError(message);
+      } finally {
+        setLiveLookupLoading(false);
+        setLiveLookupQuery(null);
+      }
+    },
+    [account.id, liveLookupLoading, query, selectedCity.label, showToast],
+  );
+
+  // Automatic zero-dead-end live AI lookup after 600ms when a searched food is not in the catalog
+  useEffect(() => {
+    if (autoLookupTimerRef.current !== null) {
+      window.clearTimeout(autoLookupTimerRef.current);
+      autoLookupTimerRef.current = null;
     }
-  };
+
+    if (activeViewTab !== 'browse') return;
+    if (trimmedQuery.length < 3) return;
+    if (unfilteredQueryMatches.length > 0) return;
+    if (liveLookupLoading) return;
+
+    const normalizedKey = trimmedQuery.toLowerCase();
+    if (autoAttemptedQueriesRef.current.has(normalizedKey)) return;
+
+    autoLookupTimerRef.current = window.setTimeout(() => {
+      autoLookupTimerRef.current = null;
+      autoAttemptedQueriesRef.current.add(normalizedKey);
+      void handleLiveLookup(trimmedQuery);
+    }, 600);
+
+    return () => {
+      if (autoLookupTimerRef.current !== null) {
+        window.clearTimeout(autoLookupTimerRef.current);
+        autoLookupTimerRef.current = null;
+      }
+    };
+  }, [
+    activeViewTab,
+    handleLiveLookup,
+    liveLookupLoading,
+    trimmedQuery,
+    unfilteredQueryMatches.length,
+  ]);
 
   const handleQuickLog = (
     item: FoodEncyclopediaItem,
@@ -347,6 +430,12 @@ export function FoodEncyclopediaModal({
     const updated = addFoodToBuyList(account.id, item);
     setBuyList(updated);
     showToast(`Added ${item.foodName} to Buy List`);
+  };
+
+  const handleOpenFoodDetail = (item: FoodEncyclopediaItem) => {
+    tryConsumeCounter('encyclopediaItemsOpened', 'Food Encyclopedia Items', () => {
+      setSelectedFood(item);
+    });
   };
 
   const handleSelectCity = (city: IndianCityOption) => {
@@ -411,10 +500,18 @@ export function FoodEncyclopediaModal({
               </button>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[11.5px] font-medium text-[#6B7280] pl-0.5">
-                10,000+ ICMR-NIN &amp; Brand Foods
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <p className="text-[11px] font-medium text-[#6B7280] pl-0.5 leading-snug">
+                  ICMR-NIN Verified Indian Food &amp; Grocery Database + Live AI
+                </p>
+                <span
+                  data-testid="encyclopedia-quota-pill"
+                  className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[10px] font-bold text-[#374151] shrink-0 tabular-nums"
+                >
+                  {encyclopediaQuota.badgeText}
+                </span>
+              </div>
 
               {/* All-India State & City Selector Pill */}
               <button
@@ -469,13 +566,23 @@ export function FoodEncyclopediaModal({
 
           {activeViewTab === 'browse' && (
             <>
-              {/* Minimalist Search Bar (Press Enter to trigger Live ICMR-NIN & Brand Lookup) */}
+              {/* Minimalist Search Bar (Auto-triggers Live AI lookup at 600ms or immediately on Enter) */}
               <form
                 className="relative"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (showLiveLookupCard) {
-                    void handleLiveLookup();
+                  if (filteredFoods.length === 0 && unfilteredQueryMatches.length > 0) {
+                    setActiveLetter('All');
+                    setActiveCategory('All 8 Categories');
+                    setActiveRegion('All');
+                    setActiveBodyGoal('All');
+                    setWorkoutTiming('All');
+                    setRareOnly(false);
+                    return;
+                  }
+                  if (trimmedQuery.length >= 2 && !hasStrongCatalogMatch) {
+                    autoAttemptedQueriesRef.current.delete(trimmedQuery.toLowerCase());
+                    void handleLiveLookup(trimmedQuery);
                   }
                 }}
               >
@@ -483,8 +590,14 @@ export function FoodEncyclopediaModal({
                 <input
                   type="text"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search sabzi, rare veggies, fruits, beetroot, dhaniya, dal, brands..."
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setQuery(next);
+                    if (next.trim().length > 0 && activeLetter !== 'All') {
+                      setActiveLetter('All');
+                    }
+                  }}
+                  placeholder="Search Amla, Beetroot, Amrud, Dhaniya, Blueberry, or any food..."
                   aria-label="Search Indian foods, vegetables, fruits, dal, or brands"
                   data-testid="encyclopedia-search-input"
                   className="w-full h-10 pl-10 pr-9 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[13px] text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#111827] focus:bg-white transition-colors"
@@ -764,28 +877,55 @@ export function FoodEncyclopediaModal({
             </div>
           </div>
 
-          {/* LIVE AI + GOOGLE SEARCH AUTO-EXPANDING ACTION CARD */}
-          {showLiveLookupCard && (
+          {/* AUTOMATIC LIVE AI LOADING CARD (ZERO-DEAD-END GENERATOR) */}
+          {liveLookupLoading && (
+            <section
+              role="status"
+              aria-live="polite"
+              data-testid="encyclopedia-auto-loading-card"
+              className="bg-white rounded-[22px] border border-[#10B981]/50 p-4 shadow-[0_2px_12px_rgba(16,185,129,0.08)] space-y-3"
+            >
+              <div className="flex items-start gap-3">
+                <span className="w-10 h-10 rounded-full bg-[#ECFDF5] text-[#047857] flex items-center justify-center shrink-0">
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="font-display font-bold text-[14px] text-[#111827] leading-snug">
+                    Fetching ICMR-NIN &amp; Google Nutrition Data for &lsquo;
+                    {liveLookupQuery || trimmedQuery}&rsquo;...
+                  </p>
+                  <p className="text-[11.5px] text-[#6B7280] mt-0.5 leading-relaxed">
+                    Gathering verified macros, vitamins, minerals, raw vs cooked adjustments, and
+                    best eating times — then saving automatically for instant future search.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 pt-1 animate-pulse" aria-hidden="true">
+                <span className="h-5 w-14 rounded-full bg-[#FEF2F2]" />
+                <span className="h-5 w-14 rounded-full bg-[#FFFBEB]" />
+                <span className="h-5 w-14 rounded-full bg-[#EFF6FF]" />
+                <span className="h-5 w-16 rounded-full bg-[#F3F4F6]" />
+              </div>
+            </section>
+          )}
+
+          {/* LIVE AI + GOOGLE SEARCH ACTION / RETRY CARD */}
+          {!liveLookupLoading && showLiveLookupCard && (
             <section
               data-testid="encyclopedia-live-lookup-card"
               className="bg-white rounded-[22px] border border-[#E5E7EB] p-4 shadow-[0_2px_10px_rgba(17,24,39,0.03)] space-y-3"
             >
               <div className="flex items-start gap-3">
                 <span className="w-10 h-10 rounded-full bg-[#ECFDF5] text-[#047857] flex items-center justify-center shrink-0">
-                  {liveLookupLoading ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : (
-                    <Globe className="w-5 h-5" />
-                  )}
+                  <Globe className="w-5 h-5" />
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="font-display font-bold text-[14px] text-[#111827] leading-snug">
                     Search Live ICMR-NIN &amp; Brand Database for &lsquo;{trimmedQuery}&rsquo;
                   </p>
                   <p className="text-[11.5px] text-[#6B7280] mt-0.5 leading-relaxed">
-                    {liveLookupLoading
-                      ? 'Fetching verified macros, minerals, vitamins (A–K) & regional nutrition via live search...'
-                      : 'Fetch complete per-100g nutrition, cooking adjustments, and cache it automatically for instant future access.'}
+                    Fetch complete per-100g nutrition, raw vs cooked adjustments, body benefits, and
+                    cache it permanently for instant future access.
                   </p>
                 </div>
               </div>
@@ -804,20 +944,17 @@ export function FoodEncyclopediaModal({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={liveLookupLoading}
-                  onClick={() => void handleLiveLookup()}
+                  onClick={() => {
+                    autoAttemptedQueriesRef.current.delete(trimmedQuery.toLowerCase());
+                    void handleLiveLookup(trimmedQuery);
+                  }}
                   data-testid="encyclopedia-live-lookup-btn"
-                  className="flex-1 h-10 px-4 rounded-full bg-[#111827] hover:bg-[#1F2937] disabled:opacity-60 text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  className="flex-1 h-10 px-4 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2 transition-colors"
                 >
-                  {liveLookupLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      <span>Searching Live Database...</span>
-                    </>
-                  ) : liveLookupError ? (
+                  {liveLookupError ? (
                     <>
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>Retry Live Lookup</span>
+                      <span>Retry Live Search</span>
                     </>
                   ) : (
                     <>
@@ -827,18 +964,80 @@ export function FoodEncyclopediaModal({
                   )}
                 </button>
               </div>
+
+              {liveLookupError && filteredFoods.length === 0 && (
+                <div className="pt-1 border-t border-[#F3F4F6] space-y-1.5">
+                  <p className="text-[11px] font-semibold text-[#6B7280]">
+                    Or explore popular pre-loaded foods:
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {['Amla', 'Beetroot', 'Guava (Amrud)', 'Coriander', 'Blueberry'].map(
+                      (quickItem) => (
+                        <button
+                          key={quickItem}
+                          type="button"
+                          onClick={() => {
+                            setQuery(quickItem);
+                            setActiveLetter('All');
+                            setActiveCategory('All 8 Categories');
+                            setActiveRegion('All');
+                            setActiveBodyGoal('All');
+                            setWorkoutTiming('All');
+                            setRareOnly(false);
+                          }}
+                          className="h-7 px-3 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] hover:border-[#111827] text-[11px] font-semibold text-[#111827] transition-colors"
+                        >
+                          {quickItem}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* FILTER RESCUE CARD: Query matched foods in another category/region/goal */}
+          {filteredFoods.length === 0 && trimmedQuery.length > 0 && unfilteredQueryMatches.length > 0 && (
+            <section
+              data-testid="encyclopedia-filter-rescue-card"
+              className="bg-white rounded-[22px] border border-[#E5E7EB] p-5 text-center space-y-2.5"
+            >
+              <p className="font-display font-bold text-[15px] text-[#111827]">
+                Found {unfilteredQueryMatches.length}{' '}
+                {unfilteredQueryMatches.length === 1 ? 'match' : 'matches'} for &lsquo;{trimmedQuery}
+                &rsquo; in other categories
+              </p>
+              <p className="text-[12px] text-[#6B7280]">
+                Clear active category, region, or goal filters to view all matching foods.
+              </p>
+              <button
+                type="button"
+                data-testid="encyclopedia-show-all-matches-btn"
+                onClick={() => {
+                  setActiveLetter('All');
+                  setActiveCategory('All 8 Categories');
+                  setActiveRegion('All');
+                  setActiveBodyGoal('All');
+                  setWorkoutTiming('All');
+                  setRareOnly(false);
+                }}
+                className="h-9 px-4 rounded-full bg-[#111827] text-white text-[12px] font-semibold"
+              >
+                Show All Matches
+              </button>
             </section>
           )}
 
           {/* 4. CLEAN MINIMALIST WHITE FOOD CARDS */}
           {filteredFoods.length === 0 ? (
-            !showLiveLookupCard && (
+            !showLiveLookupCard && !liveLookupLoading && unfilteredQueryMatches.length === 0 && (
               <div className="bg-white rounded-[22px] border border-[#E5E7EB] p-8 text-center space-y-2.5">
                 <p className="font-display font-bold text-[15px] text-[#111827]">
                   No foods matched your current filters
                 </p>
                 <p className="text-[12.5px] text-[#6B7280]">
-                  Try searching by English or Hindi name (like palak, bathua, chukandar, dhaniya, or poha).
+                  Try searching by English or Hindi name (like Amla, Beetroot, Amrud, Dhaniya, or Blueberry).
                 </p>
                 <button
                   type="button"
@@ -869,7 +1068,7 @@ export function FoodEncyclopediaModal({
                       {/* Clickable Photo + Info to open full Food Intelligence Detail Sheet */}
                       <button
                         type="button"
-                        onClick={() => setSelectedFood(item)}
+                        onClick={() => handleOpenFoodDetail(item)}
                         className="shrink-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#111827] rounded-[16px]"
                         aria-label={`View full nutrition details for ${item.foodName}`}
                       >
@@ -879,7 +1078,7 @@ export function FoodEncyclopediaModal({
                       <div className="flex-1 min-w-0 space-y-1.5">
                         <button
                           type="button"
-                          onClick={() => setSelectedFood(item)}
+                          onClick={() => handleOpenFoodDetail(item)}
                           className="w-full text-left focus:outline-none group"
                         >
                           <div className="flex items-center gap-1.5 min-w-0">
@@ -911,15 +1110,19 @@ export function FoodEncyclopediaModal({
                                 )}
                               </>
                             )}
-                            {item.isLiveFetched && (
-                              <span
-                                data-testid={`live-badge-${item.id}`}
-                                className="inline-flex items-center gap-0.5 rounded-full bg-[#F3F4F6] text-[#111827] border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-semibold"
-                              >
-                                <Sparkles className="w-2.5 h-2.5 text-[#10B981]" />
-                                <span>Live Cached</span>
-                              </span>
-                            )}
+                            <span
+                              data-testid={`source-badge-${item.id}`}
+                              className="inline-flex items-center gap-0.5 rounded-full bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB] px-2 py-0.5 text-[10px] font-semibold"
+                            >
+                              {item.isLiveFetched ? (
+                                <>
+                                  <Sparkles className="w-2.5 h-2.5 text-[#10B981]" />
+                                  <span>Source: Live Google Search + Gemini</span>
+                                </>
+                              ) : (
+                                <span>Source: ICMR-NIN Base</span>
+                              )}
+                            </span>
                           </div>
                         </button>
 
@@ -939,13 +1142,39 @@ export function FoodEncyclopediaModal({
                           </span>
                         </div>
 
-                        {/* Body Systems Supported + Best/Avoid Food Timing Badges */}
+                        {/* Personal Profile Status Pill + Body Systems + Best/Avoid Timing + Benefits vs Considerations */}
                         {(() => {
                           const bodyGoals = getFoodBodyGoals(item).slice(0, 3);
-                          const topBenefit = item.foodBenefits[0];
                           const timing = resolveFoodTimingForItem(item);
+                          const personalMatch = evaluateEncyclopediaItemPersonalMatch(
+                            item,
+                            activeRiskProfile,
+                          );
                           return (
                             <div className="pt-1 space-y-1.5">
+                              {/* Personalized Status Pill */}
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span
+                                  data-testid={`card-personal-match-${item.id}`}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                                    personalMatch.severity === 'red'
+                                      ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                                      : personalMatch.severity === 'amber'
+                                        ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                                        : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                                  }`}
+                                >
+                                  {personalMatch.severity === 'red' ? (
+                                    <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
+                                  ) : personalMatch.severity === 'amber' ? (
+                                    <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                  ) : (
+                                    <ShieldCheck className="w-2.5 h-2.5 text-[#10B981] shrink-0" />
+                                  )}
+                                  <span>{personalMatch.pillLabel}</span>
+                                </span>
+                              </div>
+
                               <div
                                 data-testid={`card-body-badges-${item.id}`}
                                 className="flex flex-wrap items-center gap-1"
@@ -980,16 +1209,22 @@ export function FoodEncyclopediaModal({
                                 </span>
                               </div>
 
-                              <p className="text-[10.5px] text-[#4B5563] leading-snug line-clamp-1">
-                                {timing.reason}
-                              </p>
-
-                              {topBenefit && (
-                                <p className="text-[10.5px] text-[#6B7280] leading-snug line-clamp-1">
-                                  <span className="font-semibold text-[#065F46]">Benefit:</span>{' '}
-                                  {topBenefit}
+                              {/* Compact Benefits (Green) vs Considerations & Limits (Amber) Split */}
+                              <div
+                                data-testid={`card-benefits-considerations-${item.id}`}
+                                className="grid grid-cols-1 gap-1 pt-0.5"
+                              >
+                                <p className="text-[10.5px] leading-snug rounded-[10px] bg-[#ECFDF5]/70 border border-[#A7F3D0]/70 px-2 py-1 text-[#065F46] line-clamp-1">
+                                  <CheckCircle2 className="w-2.5 h-2.5 inline mr-1 text-[#10B981] -mt-0.5" />
+                                  <strong className="font-bold">Benefits:</strong>{' '}
+                                  {personalMatch.benefitsSummary[0]}
                                 </p>
-                              )}
+                                <p className="text-[10.5px] leading-snug rounded-[10px] bg-[#FFFBEB]/80 border border-[#FDE68A]/80 px-2 py-1 text-[#92400E] line-clamp-1">
+                                  <AlertTriangle className="w-2.5 h-2.5 inline mr-1 text-[#D97706] -mt-0.5" />
+                                  <strong className="font-bold">Considerations:</strong>{' '}
+                                  {personalMatch.considerationsSummary[0]}
+                                </p>
+                              </div>
                             </div>
                           );
                         })()}
@@ -1000,7 +1235,7 @@ export function FoodEncyclopediaModal({
                     <div className="mt-2.5 pt-2.5 border-t border-[#E5E7EB]/80 flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => setSelectedFood(item)}
+                        onClick={() => handleOpenFoodDetail(item)}
                         className="text-[11.5px] font-semibold text-[#6B7280] hover:text-[#111827] transition-colors"
                       >
                         Nutrition &amp; Vitamins →
@@ -1059,6 +1294,7 @@ export function FoodEncyclopediaModal({
             item={selectedFood}
             buyQty={buyQtyMap.get(selectedFood.id) ?? 0}
             totalBuyCount={totalBuyCount}
+            riskProfile={activeRiskProfile}
             onClose={() => setSelectedFood(null)}
             onOpenBuyList={() => setBuyDrawerOpen(true)}
             onLogFood={(item, serving, method, resolvedPhoto) =>
@@ -1075,6 +1311,7 @@ export function FoodEncyclopediaModal({
             buyList={buyList}
             catalog={allCatalogFoods}
             selectedCity={selectedCity}
+            riskProfile={activeRiskProfile}
             onClose={() => setBuyDrawerOpen(false)}
             onOpenCityPicker={() => setCityPickerOpen(true)}
             onUpdateQty={(foodId, delta) =>

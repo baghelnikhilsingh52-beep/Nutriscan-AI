@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -7,15 +8,18 @@ import {
   ExternalLink,
   Globe,
   Loader2,
+  Lock,
   MapPin,
   MessageCircle,
   Minus,
   Phone,
   Plus,
   RefreshCw,
+  ShieldAlert,
   ShoppingBag,
   Trash2,
 } from 'lucide-react';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
 import {
   fetchLocalShopsForCity,
   getCachedOrFallbackLocalShops,
@@ -27,11 +31,17 @@ import type {
 } from '../../types/nutriscan';
 import { computeBuyListNutritionTotals } from '../../utils/encyclopediaLookupHelpers';
 import {
+  evaluateBuyListItemRisk,
+  type UserFoodRiskProfile,
+} from '../../utils/foodRiskAnalyzerEngine';
+import {
+  LOCAL_SHOP_CATEGORY_ORDER,
   buildOnlineGroceryPlatformLinks,
   buildWhatsAppOrderHref,
   buildWhatsAppOrderMessage,
   type LocalShopItem,
 } from '../../utils/localShopConnector';
+import { NutritionLocatorMapCard } from '../maps/NutritionLocatorMapCard';
 import { CATEGORY_FALLBACK_PHOTO } from './foodCategoryImages';
 
 interface SmartBuyListModalProps {
@@ -39,6 +49,7 @@ interface SmartBuyListModalProps {
   buyList: BuyListItem[];
   catalog: FoodEncyclopediaItem[];
   selectedCity: IndianCityOption;
+  riskProfile?: UserFoodRiskProfile;
   onClose: () => void;
   onOpenCityPicker: () => void;
   onUpdateQty: (foodId: string, delta: number) => void;
@@ -73,6 +84,7 @@ export function SmartBuyListModal({
   buyList,
   catalog,
   selectedCity,
+  riskProfile,
   onClose,
   onOpenCityPicker,
   onUpdateQty,
@@ -80,6 +92,9 @@ export function SmartBuyListModal({
   onClearAll,
   onNotify,
 }: SmartBuyListModalProps) {
+  const { getQuota, tryConsumeCounter, showUpgradePrompt } = useUsageQuota();
+  const localQuota = getQuota('localShopsUsed');
+  const onlineQuota = getQuota('onlineShopsUsed');
   const [activeTab, setActiveTab] = useState<'local' | 'online'>('local');
   const [copiedList, setCopiedList] = useState(false);
 
@@ -91,6 +106,7 @@ export function SmartBuyListModal({
     () => getCachedOrFallbackLocalShops(selectedCity).sourceMode,
   );
   const [loadingShops, setLoadingShops] = useState(false);
+  const [showInteractiveMap, setShowInteractiveMap] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -129,6 +145,23 @@ export function SmartBuyListModal({
     () => computeBuyListNutritionTotals(buyList, catalog),
     [buyList, catalog],
   );
+
+  const itemRiskMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateBuyListItemRisk>>();
+    if (!riskProfile) return map;
+    for (const entry of buyList) {
+      map.set(entry.foodId, evaluateBuyListItemRisk(entry, catalog, riskProfile));
+    }
+    return map;
+  }, [buyList, catalog, riskProfile]);
+
+  const conflictingItemsCount = useMemo(() => {
+    let count = 0;
+    itemRiskMap.forEach((risk) => {
+      if (risk.hasRisk) count += 1;
+    });
+    return count;
+  }, [itemRiskMap]);
 
   const onlinePlatforms = useMemo(
     () => buildOnlineGroceryPlatformLinks(buyList, catalog),
@@ -268,9 +301,30 @@ export function SmartBuyListModal({
                   </span>
                 </div>
 
+                {/* Subtle Pre-Order Allergy / Caution Guard Summary */}
+                {conflictingItemsCount > 0 && (
+                  <div
+                    role="status"
+                    data-testid="buylist-guard-summary"
+                    className="rounded-[14px] bg-[#FFFBEB] border border-[#FDE68A] px-3 py-2 flex items-start gap-2 text-[11.5px] text-[#92400E]"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" />
+                    <span>
+                      <strong>
+                        {conflictingItemsCount}{' '}
+                        {conflictingItemsCount === 1 ? 'item' : 'items'}
+                      </strong>{' '}
+                      flagged against your saved allergy or dietary guards — review badges below
+                      before ordering.
+                    </span>
+                  </div>
+                )}
+
                 {/* Selected Item Rows with Quantity Stepper & Remove */}
                 <div className="flex flex-col divide-y divide-[#E5E7EB]">
-                  {buyList.map((entry) => (
+                  {buyList.map((entry) => {
+                    const risk = itemRiskMap.get(entry.foodId);
+                    return (
                     <div
                       key={entry.foodId}
                       data-testid={`buylist-row-${entry.foodId}`}
@@ -278,7 +332,7 @@ export function SmartBuyListModal({
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <BuyItemThumb entry={entry} />
-                        <div className="min-w-0">
+                        <div className="min-w-0 space-y-0.5">
                           <div className="flex items-center gap-1.5">
                             <span
                               title={entry.isVeg ? 'FSSAI Vegetarian' : 'FSSAI Non-Vegetarian'}
@@ -299,6 +353,24 @@ export function SmartBuyListModal({
                           <p className="text-[11.5px] text-[#6B7280] truncate">
                             {entry.brandName ? entry.brandName : 'Local Farm / ICMR-NIN'}
                           </p>
+                          {risk?.hasRisk && (
+                            <span
+                              title={risk.reason}
+                              data-testid={`buylist-caution-badge-${entry.foodId}`}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold max-w-full ${
+                                risk.severity === 'red'
+                                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                                  : 'bg-[#FFFBEB] border-[#FDE68A] text-[#B45309]'
+                              }`}
+                            >
+                              {risk.severity === 'red' ? (
+                                <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
+                              ) : (
+                                <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                              )}
+                              <span className="truncate">{risk.badgeLabel}</span>
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -335,7 +407,8 @@ export function SmartBuyListModal({
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 {/* 1-Tap Copy Full Grocery List & Clear List */}
@@ -420,9 +493,17 @@ export function SmartBuyListModal({
               >
                 <div className="flex items-center justify-between gap-2 px-0.5">
                   <div className="min-w-0">
-                    <p className="text-[12px] font-semibold text-[#111827] truncate">
-                      Local Shops &amp; Home Food · {selectedCity.city}
-                    </p>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="text-[12px] font-semibold text-[#111827] truncate">
+                        Categorized Local Grocery Shops · {selectedCity.city}
+                      </p>
+                      <span
+                        data-testid="buylist-local-quota-pill"
+                        className="px-2 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[10px] font-bold text-[#374151] tabular-nums"
+                      >
+                        {localQuota.badgeText}
+                      </span>
+                    </div>
                     <p className="text-[11px] text-[#6B7280] flex items-center gap-1">
                       {loadingShops ? (
                         <>
@@ -452,64 +533,137 @@ export function SmartBuyListModal({
                   </button>
                 </div>
 
-                {localShops.map((shop) => {
-                  const whatsappMsg = buildWhatsAppOrderMessage(buyList, selectedCity, shop.name);
-                  const whatsappUrl = buildWhatsAppOrderHref(whatsappMsg);
-                  const callHref = shop.telHref ?? shop.mapsUrl;
-                  const isDirectCall = Boolean(shop.telHref);
+                {/* Expandable Live Google Maps Store Locator */}
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    data-testid="buylist-toggle-google-map-btn"
+                    onClick={() => setShowInteractiveMap((prev) => !prev)}
+                    className="w-full h-10 px-4 rounded-full bg-white border border-[#E5E7EB] hover:border-[#111827] text-[#111827] text-[12px] font-semibold inline-flex items-center justify-between transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-[#059669]" />
+                      <span>
+                        {showInteractiveMap
+                          ? 'Hide Interactive Google Map'
+                          : `View Nearby Stores on Google Map (${selectedCity.city})`}
+                      </span>
+                    </span>
+                    <span className="text-[10.5px] font-bold text-[#059669]">
+                      {showInteractiveMap ? 'Hide' : 'Open Map'}
+                    </span>
+                  </button>
+
+                  {showInteractiveMap && (
+                    <NutritionLocatorMapCard
+                      selectedCity={selectedCity}
+                      compact
+                      defaultCategory="all_stores"
+                      onOpenCityPicker={onOpenCityPicker}
+                      onNotify={onNotify}
+                    />
+                  )}
+                </div>
+
+                {LOCAL_SHOP_CATEGORY_ORDER.map((categoryName) => {
+                  const categoryShops = localShops.filter((s) => s.category === categoryName);
+                  if (categoryShops.length === 0) return null;
 
                   return (
-                    <article
-                      key={shop.id}
-                      data-testid={`local-shop-card-${shop.id}`}
-                      className="bg-white rounded-[22px] border border-[#E5E7EB] shadow-[0_2px_10px_rgba(17,24,39,0.03)] p-4 space-y-3"
+                    <div
+                      key={categoryName}
+                      data-testid={`shop-category-group-${categoryName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                      className="space-y-2.5"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="font-display font-bold text-[15px] text-[#111827] leading-snug">
-                            {shop.name}
-                          </h3>
-                          <p className="text-[12px] text-[#6B7280] mt-0.5">
-                            {shop.category} · {shop.locality} · {shop.distance}
-                          </p>
-                        </div>
-                        <span className="shrink-0 rounded-full bg-[#FFFBEB] text-[#B45309] px-2.5 py-0.5 text-[11.5px] font-semibold tabular-nums">
-                          {shop.rating} ★
+                      <div className="flex items-center justify-between gap-2 px-1 pt-1">
+                        <h3 className="text-[11.5px] font-bold uppercase tracking-wide text-[#374151]">
+                          {categoryName}
+                        </h3>
+                        <span className="text-[10.5px] font-semibold text-[#6B7280] tabular-nums">
+                          {categoryShops.length} {categoryShops.length === 1 ? 'store' : 'stores'}
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <a
-                          href={callHref}
-                          target={isDirectCall ? undefined : '_blank'}
-                          rel={isDirectCall ? undefined : 'noopener noreferrer'}
-                          title={
-                            shop.phone
-                              ? `Call ${shop.name} (${shop.phone})`
-                              : `Find ${shop.name} on Google Maps to call`
-                          }
-                          data-testid={`shop-call-btn-${shop.id}`}
-                          className="h-9 rounded-full bg-white text-[#111827] border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <Phone className="w-3.5 h-3.5" />
-                          <span>Call Shop</span>
-                        </a>
-                        <a
-                          href={whatsappUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid={`shop-whatsapp-btn-${shop.id}`}
-                          onClick={() => {
-                            void copyTextToClipboard(whatsappMsg);
-                            onNotify(`Opening WhatsApp order for ${shop.name}...`);
-                          }}
-                          className="h-9 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>WhatsApp Order</span>
-                        </a>
-                      </div>
-                    </article>
+                      {categoryShops.map((shop) => {
+                        const whatsappMsg = buildWhatsAppOrderMessage(buyList, selectedCity, shop.name);
+                        const whatsappUrl = buildWhatsAppOrderHref(whatsappMsg);
+                        const callHref = shop.telHref ?? shop.mapsUrl;
+                        const isDirectCall = Boolean(shop.telHref);
+
+                        return (
+                          <article
+                            key={shop.id}
+                            data-testid={`local-shop-card-${shop.id}`}
+                            className="bg-white rounded-[22px] border border-[#E5E7EB] shadow-[0_2px_10px_rgba(17,24,39,0.03)] p-4 space-y-3"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h4 className="font-display font-bold text-[15px] text-[#111827] leading-snug">
+                                  {shop.name}
+                                </h4>
+                                <p className="text-[12px] text-[#6B7280] mt-0.5">
+                                  {shop.locality} · {shop.distance}
+                                </p>
+                              </div>
+                              <span className="shrink-0 rounded-full bg-[#FFFBEB] text-[#B45309] px-2.5 py-0.5 text-[11.5px] font-semibold tabular-nums">
+                                {shop.rating} ★
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <a
+                                href={callHref}
+                                target={isDirectCall ? undefined : '_blank'}
+                                rel={isDirectCall ? undefined : 'noopener noreferrer'}
+                                onClick={(e) => {
+                                  let allowed = false;
+                                  tryConsumeCounter('localShopsUsed', 'Local Shop Contacts', () => {
+                                    allowed = true;
+                                  });
+                                  if (!allowed) {
+                                    e.preventDefault();
+                                    return;
+                                  }
+                                  onNotify(`Opening call details for ${shop.name}...`);
+                                }}
+                                title={
+                                  shop.phone
+                                    ? `Call ${shop.name} (${shop.phone})`
+                                    : `Find ${shop.name} on Google Maps to call`
+                                }
+                                data-testid={`shop-call-btn-${shop.id}`}
+                                className="h-9 rounded-full bg-white text-[#111827] border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                              >
+                                <Phone className="w-3.5 h-3.5" />
+                                <span>Call Shop</span>
+                              </a>
+                              <a
+                                href={whatsappUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                data-testid={`shop-whatsapp-btn-${shop.id}`}
+                                onClick={(e) => {
+                                  let allowed = false;
+                                  tryConsumeCounter('localShopsUsed', 'Local Shop Contacts', () => {
+                                    allowed = true;
+                                  });
+                                  if (!allowed) {
+                                    e.preventDefault();
+                                    return;
+                                  }
+                                  void copyTextToClipboard(whatsappMsg);
+                                  onNotify(`Opening WhatsApp order for ${shop.name}...`);
+                                }}
+                                className="h-9 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                <span>WhatsApp Order</span>
+                              </a>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
                   );
                 })}
               </div>
@@ -521,9 +675,48 @@ export function SmartBuyListModal({
                 data-testid="buylist-panel-online"
                 className="space-y-2.5"
               >
-                <p className="text-[12px] text-[#6B7280] px-0.5">
-                  Online Grocery &amp; Food Apps · Tap Add &amp; Open to copy your list &amp; shop
-                </p>
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <p className="text-[12px] text-[#6B7280]">
+                    Online Grocery &amp; Food Apps · Copy &amp; open store
+                  </p>
+                  <span
+                    data-testid="buylist-online-quota-pill"
+                    className={`px-2 py-0.5 rounded-full border text-[10px] font-bold shrink-0 tabular-nums ${
+                      onlineQuota.limit === 0
+                        ? 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                        : 'bg-white border-[#E5E7EB] text-[#374151]'
+                    }`}
+                  >
+                    {onlineQuota.limit === 0 ? 'Locked · Plus+' : onlineQuota.badgeText}
+                  </span>
+                </div>
+
+                {onlineQuota.limit === 0 && (
+                  <div
+                    data-testid="buylist-online-locked-card"
+                    className="rounded-[18px] bg-white border border-[#E5E7EB] p-3.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Lock className="w-4 h-4 text-[#B45309] shrink-0 mt-0.5" />
+                      <p className="text-[11.5px] text-[#374151] leading-snug">
+                        Online grocery links unlock on <strong>Plus (₹500: 1/day)</strong>,{' '}
+                        <strong>Pro (₹3,000: 5/day)</strong> &amp; <strong>Elite (₹4,500)</strong>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        showUpgradePrompt(
+                          'Online Grocery App Links',
+                          'Starter (₹300) includes 1 local shop contact/day. Upgrade to Plus (₹500) for 1 online link/day, Pro (₹3,000) for 5/day, or Elite (₹4,500) for Unlimited.',
+                        )
+                      }
+                      className="h-7 px-3 rounded-full bg-[#111827] text-white text-[11px] font-semibold shrink-0"
+                    >
+                      Unlock
+                    </button>
+                  </div>
+                )}
 
                 {onlinePlatforms.map((platform) => {
                   const sublabel =
@@ -551,14 +744,43 @@ export function SmartBuyListModal({
                         target="_blank"
                         rel="noopener noreferrer"
                         data-testid={`online-store-btn-${platform.id}`}
-                        onClick={() => {
+                        onClick={(e) => {
+                          if (onlineQuota.limit === 0) {
+                            e.preventDefault();
+                            showUpgradePrompt(
+                              'Online Grocery App Links',
+                              'Online grocery app links unlock starting on Plus (₹500/mo) with 1/day, Pro (₹3,000/yr) with 5/day, and Unlimited on Elite (₹4,500/yr).',
+                            );
+                            return;
+                          }
+                          let allowed = false;
+                          tryConsumeCounter('onlineShopsUsed', 'Online Grocery App Links', () => {
+                            allowed = true;
+                          });
+                          if (!allowed) {
+                            e.preventDefault();
+                            return;
+                          }
                           void copyTextToClipboard(fullGroceryCopyText);
                           onNotify(`Items copied! Opening ${platform.name}...`);
                         }}
-                        className="shrink-0 h-9 px-3.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white text-[12px] font-semibold inline-flex items-center gap-1 transition-colors"
+                        className={`shrink-0 h-9 px-3.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                          onlineQuota.limit === 0
+                            ? 'bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB]'
+                            : 'bg-[#111827] hover:bg-[#1F2937] text-white'
+                        }`}
                       >
-                        <span>Add &amp; Open</span>
-                        <ExternalLink className="w-3 h-3" />
+                        {onlineQuota.limit === 0 ? (
+                          <>
+                            <Lock className="w-3 h-3" />
+                            <span>Plus+</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>Add &amp; Open</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </>
+                        )}
                       </a>
                     </article>
                   );

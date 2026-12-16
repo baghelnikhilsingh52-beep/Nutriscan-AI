@@ -297,7 +297,7 @@ export function AuthScreen({
           </h1>
           <p className="text-[14px] text-[#5F5E62]">
             {mode === 'signup'
-              ? 'Lock in your personalized Indian nutrition targets and unlock your 7-day full-access trial.'
+              ? 'Lock in your personalized Indian nutrition targets and unlock your 4-day Elite free trial.'
               : 'Sign in with your Email or +91 Mobile Number to jump right into your dashboard.'}
           </p>
         </div>
@@ -702,7 +702,7 @@ export function AuthScreen({
         <div className="rounded-2xl bg-[#FFFBEB] border border-[#F59E0B]/40 px-3.5 py-2.5 flex items-start gap-2.5 text-[11.5px] text-[#78350F] leading-relaxed">
           <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
           <span>
-            <strong>Wellness Companion Only:</strong> NutriScan AI tracks everyday healthy food and
+            <strong>Wellness Companion Only:</strong> HealthNutri AI tracks everyday healthy food and
             nutrients—it is <strong>not</strong> built for medicines, diagnosis, or curing any
             disease.
           </span>

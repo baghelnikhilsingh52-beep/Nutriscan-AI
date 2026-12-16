@@ -421,6 +421,35 @@ export function resolveFoodTimingForItem(item: FoodEncyclopediaItem): FoodTiming
     };
   }
 
+  // 6b. Indian Masale & Spices + Dry Vegetables
+  if (
+    item.id.startsWith('spice_') ||
+    /\b(masale|haldi|turmeric|jeera|cumin|garam masala|kali mirch|hing|ajwain|saunf|elaichi|dalchini|laung|lal mirch|amchur|kala namak|sendha namak)\b/.test(
+      haystack,
+    )
+  ) {
+    return {
+      bestTime: 'Best: Daily Cooking Tadka (Lunch & Dinner)',
+      avoidTime: 'Avoid: Excess Chilli / Salt Late at Night',
+      reason:
+        'Traditional Indian masale like haldi, jeera, hing & ajwain support digestion and antioxidants when tempered lightly in fresh home meals.',
+      slotId: 'lunch',
+    };
+  }
+
+  if (
+    item.id.startsWith('veg_dry_') ||
+    /\b(dry vegetables|kasuri methi|ker sangri|mangodi|vadi|badi)\b/.test(haystack)
+  ) {
+    return {
+      bestTime: 'Best: Lunch & Warm Early Dinner (7:30 PM)',
+      avoidTime: 'Avoid: Unsoaked / Heavy Fried Prep Late Night',
+      reason:
+        'Sun-dried Indian vegetables concentrate protein and fiber; soak or simmer in warm light curries for comfortable digestion.',
+      slotId: 'lunch',
+    };
+  }
+
   // 7. Packaged / Snacks / High Sugar
   if (
     item.category === 'Packaged & Grocery' ||

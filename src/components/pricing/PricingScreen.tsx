@@ -1,23 +1,24 @@
 import { useState } from 'react';
 import {
   ArrowLeft,
-  Bell,
   Check,
   CreditCard,
-  LockOpen,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
-  canClaimFreeTrial,
   formatInr,
+  normalizeToPaidTier,
   PLAN_CATALOG,
+  PLAN_ORDER,
   type PlanPricingOption,
 } from '../../config/planConfig';
-import type { UserAccount } from '../../types/nutriscan';
-import { sanitizePlainText } from '../../utils/securityGuards';
+import type { PaidPlanId, UserAccount } from '../../types/nutriscan';
 import type { LegalTab } from '../../utils/legalContent';
+import { sanitizePlainText } from '../../utils/securityGuards';
+import { PLAN_COMPARISON_ROWS } from '../../utils/usageLimitsEngine';
 import { BrandLogo } from '../BrandLogo';
 import { LegalDocumentsModal } from '../legal/LegalDocumentsModal';
 
@@ -25,9 +26,9 @@ interface PricingScreenProps {
   account: UserAccount;
   canGoBack?: boolean;
   onBack?: () => void;
-  onStartFreeTrial: () => Promise<void>;
+  onContinueStarter: () => Promise<void>;
   onCompletePaidPlan: (
-    planId: 'basic' | 'pro',
+    planId: PaidPlanId,
     cycle: 'monthly' | 'yearly',
     paymentMethod: string,
   ) => Promise<void>;
@@ -37,10 +38,9 @@ export function PricingScreen({
   account,
   canGoBack = false,
   onBack,
-  onStartFreeTrial,
+  onContinueStarter,
   onCompletePaidPlan,
 }: PricingScreenProps) {
-  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('yearly');
   const [checkoutPlan, setCheckoutPlan] = useState<PlanPricingOption | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'UPI' | 'Card'>('UPI');
   const [upiId, setUpiId] = useState('user@upi');
@@ -49,13 +49,12 @@ export function PricingScreen({
   const [checkoutError, setCheckoutError] = useState('');
   const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
 
-  const trialEligible = canClaimFreeTrial(account.subscription, account.hasChosenPlan);
+  const currentPaidTier = normalizeToPaidTier(account.subscription.tier);
 
-  const handleTrialClick = async () => {
-    if (!trialEligible) return;
+  const handleContinueStarterClick = async () => {
     setProcessing(true);
     try {
-      await onStartFreeTrial();
+      await onContinueStarter();
     } finally {
       setProcessing(false);
     }
@@ -73,19 +72,17 @@ export function PricingScreen({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           planId: checkoutPlan.id,
-          cycle: billingCycle,
+          cycle: checkoutPlan.billingCycle,
         }),
       });
       const verified = (await verifyRes.json().catch(() => ({}))) as {
         ok?: boolean;
-        planId?: 'basic' | 'pro';
+        planId?: PaidPlanId;
         cycle?: 'monthly' | 'yearly';
         amountInr?: number;
         error?: string;
       };
-      const expectedInr =
-        billingCycle === 'yearly' ? checkoutPlan.yearlyPriceInr : checkoutPlan.monthlyPriceInr;
-      if (!verifyRes.ok || !verified.ok || verified.amountInr !== expectedInr) {
+      if (!verifyRes.ok || !verified.ok || verified.amountInr !== checkoutPlan.priceInr) {
         setCheckoutError(
           verified.error || 'Could not verify plan pricing right now. Please try again.',
         );
@@ -98,7 +95,7 @@ export function PricingScreen({
         paymentMethod === 'UPI'
           ? `UPI (${safeUpi || 'Instant UPI'})`
           : `Card •••• ${safeLast4}`;
-      await onCompletePaidPlan(checkoutPlan.id, billingCycle, methodLabel);
+      await onCompletePaidPlan(checkoutPlan.id, checkoutPlan.billingCycle, methodLabel);
       setCheckoutPlan(null);
     } catch {
       setCheckoutError('Could not complete checkout verification. Please retry.');
@@ -107,270 +104,201 @@ export function PricingScreen({
     }
   };
 
-  const basicPlan = PLAN_CATALOG.basic;
-  const proPlan = PLAN_CATALOG.pro;
-
   return (
-    <div className="min-h-screen flex flex-col px-5 pt-6 pb-10">
+    <div className="min-h-screen flex flex-col bg-[#F8F9FA] px-4 pt-6 pb-10">
       {/* Header */}
-      <header className="flex items-center justify-between mb-5">
+      <header className="flex items-center justify-between mb-4">
         {canGoBack && onBack ? (
           <button
             type="button"
             onClick={onBack}
             aria-label="Back to dashboard"
-            className="w-10 h-10 rounded-full bg-white border border-black/[0.08] shadow-xs flex items-center justify-center text-[#111111]"
+            className="w-10 h-10 rounded-full bg-white border border-[#E5E7EB] flex items-center justify-center text-[#111827] hover:bg-[#F3F4F6] transition-colors"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
         ) : (
           <div className="w-10" aria-hidden="true" />
         )}
-        <BrandLogo variant="svg" />
+        <BrandLogo variant="header" size="sm" />
         <div className="w-10" aria-hidden="true" />
       </header>
 
       {/* Title */}
-      <div className="text-center space-y-1.5 mb-5">
-        <h1 className="font-display text-[26px] leading-tight font-extrabold text-[#111111] text-balance">
-          Start your 7-day FREE trial to continue
+      <div className="text-center space-y-1.5 mb-4">
+        <h1 className="font-display text-[24px] leading-tight font-extrabold text-[#111827] text-balance">
+          Choose Your HealthNutri AI Plan
         </h1>
-        <p className="text-[13.5px] text-[#5F5E62]">
+        <p className="text-[13px] text-[#52525B]">
           Tailored for {account.onboarding.city} · {account.targets.dailyCalories} kcal/day target ready
         </p>
       </div>
 
-      {/* Prominent 7-Day Free Trial Vertical Orange Timeline Card */}
-      <section className="rounded-[26px] bg-white border border-black/[0.06] shadow-[0_12px_30px_rgba(17,17,17,0.06)] p-5 mb-5 space-y-5">
-        <div className="relative pl-12 space-y-5">
-          {/* Vertical Warm Orange Connector Bar */}
-          <div
-            aria-hidden="true"
-            className="absolute left-[18px] top-6 bottom-6 w-[5px] rounded-full bg-gradient-to-b from-[#F59E0B] via-[#F59E0B] to-[#FED7AA]"
-          />
-
-          {/* Step 1: Today */}
-          <div className="relative">
-            <span className="absolute -left-12 top-0 w-10 h-10 rounded-full bg-[#F59E0B] text-white flex items-center justify-center shadow-[0_4px_12px_rgba(245,158,11,0.38)]">
-              <LockOpen className="w-4.5 h-4.5" />
-            </span>
-            <h2 className="font-display text-[16px] font-bold text-[#111111] leading-snug">
-              Today
-            </h2>
-            <p className="text-[13px] text-[#52525B] leading-relaxed mt-0.5">
-              Unlock all NutriScan AI features like ICMR-NIN AI calorie scanning, micronutrient
-              insights, and personalized Indian meal tracking.
-            </p>
-          </div>
-
-          {/* Step 2: Day 5 Trial Ending Reminder */}
-          <div className="relative">
-            <span className="absolute -left-12 top-0 w-10 h-10 rounded-full bg-[#F59E0B] text-white flex items-center justify-center shadow-[0_4px_12px_rgba(245,158,11,0.38)]">
-              <Bell className="w-4.5 h-4.5" />
-            </span>
-            <h2 className="font-display text-[16px] font-bold text-[#111111] leading-snug">
-              Day 5 · Trial Ending Reminder
-            </h2>
-            <p className="text-[13px] text-[#52525B] leading-relaxed mt-0.5">
-              We&apos;ll send you a reminder 2 days before your 7-day free trial ends. Upgrade later
-              to Basic (₹300/mo) or Pro (₹500/mo) anytime.
-            </p>
-          </div>
-        </div>
-
-        {/* No Payment Due Now + Dark Pill CTA (Strictly One Free Trial Per Account) */}
-        <div className="space-y-3 pt-1">
-          {trialEligible ? (
-            <>
-              <div className="flex items-center justify-center gap-2 text-[14px] font-bold text-[#111111]">
-                <Check className="w-4.5 h-4.5 text-[#111111] stroke-[2.8]" />
-                <span>No Payment Due Now</span>
-              </div>
-              <button
-                type="button"
-                disabled={processing}
-                onClick={handleTrialClick}
-                className="w-full h-14 rounded-full bg-[#18181B] text-white font-semibold text-[15.5px] shadow-[0_10px_24px_rgba(24,24,27,0.2)] hover:bg-[#27272A] active:scale-[0.99] transition-all disabled:opacity-60"
-              >
-                Start My 7-Day Free Trial
-              </button>
-              <p className="text-[11.5px] text-center text-[#71717A] leading-relaxed">
-                Limit 1 free trial per account · After 7 days, choose Basic (₹300/mo) or Pro
-                (₹500/mo) · Cancel anytime.
+      {/* Continue with Starter action for first-time plan selection */}
+      {!account.hasChosenPlan && (
+        <div className="rounded-[22px] bg-white border border-[#E5E7EB] p-4 mb-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="text-[13px] font-bold text-[#111827]">
+                Explore first with Starter limits
               </p>
-            </>
-          ) : (
-            <div
-              data-testid="trial-already-used-notice"
-              className="rounded-2xl bg-[#FEF9E7] border border-[#D4AF37]/40 px-4 py-3 text-center space-y-1"
-            >
-              <p className="text-[13px] font-bold text-[#8A6D1C]">
-                7-Day Free Trial Already Used on This Account
-              </p>
-              <p className="text-[12px] text-[#71717A] leading-snug">
-                One free trial is allowed per account. Choose Basic or Pro below to unlock full
-                access anytime.
+              <p className="text-[12px] text-[#52525B]">
+                3 daily scans · 3 AI Qs · 1h Micronutrients · 8h Analytics
               </p>
             </div>
-          )}
+          </div>
+          <button
+            type="button"
+            disabled={processing}
+            onClick={handleContinueStarterClick}
+            data-testid="continue-starter-btn"
+            className="w-full h-11 rounded-[14px] bg-[#111827] text-white font-semibold text-[13.5px] hover:bg-[#1F2937] active:scale-[0.99] transition-all disabled:opacity-60"
+          >
+            Continue with Starter (₹300 Limits)
+          </button>
+        </div>
+      )}
+
+      {/* 4 INR Plan Cards */}
+      <div className="space-y-3.5" data-testid="pricing-tier-cards">
+        {PLAN_ORDER.map((planId) => {
+          const plan = PLAN_CATALOG[planId];
+          const isCurrentPlan = account.hasChosenPlan && currentPaidTier === plan.id;
+          const isPopular = plan.badgeTone === 'popular';
+          const isFlagship = plan.badgeTone === 'flagship';
+
+          return (
+            <article
+              key={plan.id}
+              data-testid={`pricing-card-${plan.id}`}
+              className={`rounded-[22px] bg-white p-5 space-y-3.5 transition-colors ${
+                isPopular
+                  ? 'border-2 border-[#111827] shadow-[0_8px_24px_rgba(17,24,39,0.08)]'
+                  : 'border border-[#E5E7EB]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                    {plan.highlightBadge && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-[10px] px-2.5 py-0.5 text-[11px] font-bold ${
+                          isFlagship
+                            ? 'bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D]'
+                            : 'bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]'
+                        }`}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        {plan.highlightBadge}
+                      </span>
+                    )}
+                    {isCurrentPlan && (
+                      <span className="inline-flex items-center gap-1 rounded-[10px] px-2.5 py-0.5 text-[11px] font-bold bg-[#F3F4F6] text-[#111827] border border-[#E5E7EB]">
+                        Current Plan
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="font-display text-[19px] font-bold text-[#111827] leading-snug">
+                    {plan.name}
+                  </h2>
+                  <p className="text-[12px] text-[#52525B] mt-0.5">{plan.tagline}</p>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <div className="font-display text-[24px] font-extrabold text-[#111827] tabular-nums leading-none">
+                    {formatInr(plan.priceInr)}
+                  </div>
+                  <span className="text-[11.5px] font-medium text-[#52525B]">
+                    /{plan.periodLabel}
+                  </span>
+                </div>
+              </div>
+
+              <ul className="space-y-2 pt-2.5 border-t border-[#E5E7EB]">
+                {plan.features.map((feat) => (
+                  <li key={feat} className="flex items-start gap-2.5 text-[12.5px] text-[#1F2937]">
+                    <span className="w-4.5 h-4.5 rounded-full bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0 mt-0.5">
+                      <Check className="w-3 h-3 stroke-[2.6]" />
+                    </span>
+                    <span className="leading-snug">{feat}</span>
+                  </li>
+                ))}
+              </ul>
+
+              <button
+                type="button"
+                disabled={isCurrentPlan}
+                onClick={() => setCheckoutPlan(plan)}
+                data-testid={`select-plan-${plan.id}`}
+                className={`w-full h-12 rounded-[14px] font-semibold text-[14px] transition-all ${
+                  isCurrentPlan
+                    ? 'bg-[#F3F4F6] text-[#52525B] border border-[#E5E7EB] cursor-default'
+                    : 'bg-[#111827] text-white hover:bg-[#1F2937] active:scale-[0.99]'
+                }`}
+              >
+                {isCurrentPlan ? `Active: ${plan.shortName}` : plan.ctaLabel}
+              </button>
+            </article>
+          );
+        })}
+      </div>
+
+      {/* 13-Module Comparison Table */}
+      <section
+        aria-label="Plan comparison table"
+        data-testid="plan-comparison-table"
+        className="mt-5 rounded-[22px] bg-white border border-[#E5E7EB] p-4 space-y-3"
+      >
+        <div>
+          <h2 className="font-display text-[16px] font-bold text-[#111827]">
+            13-Module Feature Comparison
+          </h2>
+          <p className="text-[12px] text-[#52525B]">
+            Exact daily limits and analytics viewing windows across all 4 plans
+          </p>
+        </div>
+
+        <div className="overflow-x-auto -mx-1 px-1">
+          <table className="w-full min-w-[360px] text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#E5E7EB] text-[11px] font-bold text-[#52525B] uppercase tracking-wide">
+                <th className="py-2 pr-2">Feature</th>
+                <th className="py-2 px-1.5 text-center">Starter</th>
+                <th className="py-2 px-1.5 text-center">Plus</th>
+                <th className="py-2 px-1.5 text-center text-[#111827]">Pro</th>
+                <th className="py-2 pl-1.5 text-center">Elite</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E7EB] text-[11.5px]">
+              {PLAN_COMPARISON_ROWS.map((row) => (
+                <tr key={row.feature}>
+                  <td className="py-2.5 pr-2 font-semibold text-[#111827]">{row.feature}</td>
+                  <td className="py-2.5 px-1.5 text-center text-[#52525B]">{row.starter}</td>
+                  <td className="py-2.5 px-1.5 text-center text-[#374151]">{row.plus}</td>
+                  <td className="py-2.5 px-1.5 text-center font-semibold text-[#065F46] bg-[#ECFDF5]/50">
+                    {row.pro}
+                  </td>
+                  <td className="py-2.5 pl-1.5 text-center font-semibold text-[#111827]">
+                    {row.elite}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </section>
 
-      {/* Monthly / Yearly Switcher for Paid Plans */}
-      <div className="flex justify-center mb-4">
-        <div
-          role="tablist"
-          aria-label="Billing interval"
-          className="inline-flex rounded-full bg-[#ECEEF2] p-1 border border-black/[0.06]"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={billingCycle === 'monthly'}
-            onClick={() => setBillingCycle('monthly')}
-            className={`px-5 py-2 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap ${
-              billingCycle === 'monthly'
-                ? 'bg-[#18181B] text-white shadow-xs'
-                : 'text-[#5F5E62] hover:text-[#111111]'
-            }`}
-          >
-            Monthly
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={billingCycle === 'yearly'}
-            onClick={() => setBillingCycle('yearly')}
-            className={`px-5 py-2 rounded-full text-[13px] font-semibold transition-all whitespace-nowrap flex items-center gap-1.5 ${
-              billingCycle === 'yearly'
-                ? 'bg-[#18181B] text-white shadow-xs'
-                : 'text-[#5F5E62] hover:text-[#111111]'
-            }`}
-          >
-            <span>Yearly</span>
-            <span
-              className={`text-[11px] font-mono ${
-                billingCycle === 'yearly' ? 'text-[#34D399]' : 'text-[#059669]'
-              }`}
-            >
-              Save up to 25%
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* Paid Plan Cards */}
-      <div className="space-y-4">
-        {/* PLAN 2: PRO PLAN (Most Popular Highlighted) */}
-        <article className="relative rounded-[24px] bg-white border-2 border-[#18181B] shadow-[0_12px_30px_rgba(17,17,17,0.08)] p-5 space-y-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-[12px] font-semibold text-[#059669]">
-                Most Popular · Full AI Intelligence
-              </p>
-              <h2 className="font-display text-[21px] font-bold text-[#111111] mt-0.5">
-                {proPlan.name}
-              </h2>
-            </div>
-            <div className="text-right">
-              <div className="font-display text-[26px] font-bold text-[#111111] tabular-nums leading-none">
-                {formatInr(
-                  billingCycle === 'yearly' ? proPlan.yearlyPriceInr : proPlan.monthlyPriceInr,
-                )}
-              </div>
-              <span className="text-[12px] text-[#5F5E62]">
-                / {billingCycle === 'yearly' ? 'year' : 'month'}
-              </span>
-            </div>
-          </div>
-
-          {billingCycle === 'yearly' && (
-            <div className="rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-1.5 text-[12px] font-semibold text-[#065F46] inline-block">
-              {proPlan.yearlySavingsBadge}
-            </div>
-          )}
-
-          <ul className="space-y-2.5 pt-1 border-t border-black/[0.06]">
-            {proPlan.features.map((feat) => (
-              <li key={feat} className="flex items-start gap-2.5 text-[13.5px] text-[#111111]">
-                <span className="w-5 h-5 rounded-full bg-[#10B981]/15 text-[#059669] flex items-center justify-center shrink-0 mt-0.5">
-                  <Check className="w-3 h-3 stroke-[2.8]" />
-                </span>
-                <span>{feat}</span>
-              </li>
-            ))}
-          </ul>
-
-          <button
-            type="button"
-            onClick={() => setCheckoutPlan(proPlan)}
-            className="w-full h-13 rounded-full bg-[#18181B] text-white font-semibold text-[15px] hover:bg-[#27272A] active:scale-[0.99] transition-all"
-          >
-            {proPlan.ctaLabel}
-          </button>
-        </article>
-
-        {/* PLAN 1: BASIC PLAN */}
-        <article className="rounded-[24px] bg-white border border-black/[0.08] shadow-[0_6px_20px_rgba(17,17,17,0.04)] p-5 space-y-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-[12px] font-semibold text-[#5F5E62]">
-                Essential Daily Nutrition
-              </p>
-              <h2 className="font-display text-[21px] font-bold text-[#111111] mt-0.5">
-                {basicPlan.name}
-              </h2>
-            </div>
-            <div className="text-right">
-              <div className="font-display text-[26px] font-bold text-[#111111] tabular-nums leading-none">
-                {formatInr(
-                  billingCycle === 'yearly' ? basicPlan.yearlyPriceInr : basicPlan.monthlyPriceInr,
-                )}
-              </div>
-              <span className="text-[12px] text-[#5F5E62]">
-                / {billingCycle === 'yearly' ? 'year' : 'month'}
-              </span>
-            </div>
-          </div>
-
-          {billingCycle === 'yearly' && (
-            <div className="rounded-xl bg-[#F3F4F6] border border-black/[0.06] px-3 py-1.5 text-[12px] font-semibold text-[#111111] inline-block">
-              {basicPlan.yearlySavingsBadge}
-            </div>
-          )}
-
-          <ul className="space-y-2.5 pt-1 border-t border-black/[0.06]">
-            {basicPlan.features.map((feat) => (
-              <li key={feat} className="flex items-start gap-2.5 text-[13.5px] text-[#3F3F46]">
-                <span className="w-5 h-5 rounded-full bg-[#F3F4F6] text-[#18181B] flex items-center justify-center shrink-0 mt-0.5">
-                  <Check className="w-3 h-3 stroke-[2.8]" />
-                </span>
-                <span>{feat}</span>
-              </li>
-            ))}
-          </ul>
-
-          <button
-            type="button"
-            onClick={() => setCheckoutPlan(basicPlan)}
-            className="w-full h-13 rounded-full bg-white border-2 border-[#18181B] text-[#111111] font-semibold text-[15px] hover:bg-[#F9FAFB] active:scale-[0.99] transition-all"
-          >
-            {basicPlan.ctaLabel}
-          </button>
-        </article>
-      </div>
-
       {/* Trust Note & Legal Compliance Links */}
       <div className="mt-5 space-y-2.5 text-center">
-        <div className="flex items-center justify-center gap-2 text-[12px] text-[#5F5E62]">
-          <ShieldCheck className="w-4 h-4 text-[#10B981] shrink-0" />
+        <div className="flex items-center justify-center gap-2 text-[12px] text-[#52525B]">
+          <ShieldCheck className="w-4 h-4 text-[#059669] shrink-0" />
           <span>Cancel anytime · Secure Cashfree Payments (UPI &amp; Cards)</span>
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] text-[#5F5E62]">
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[12px] text-[#52525B]">
           <button
             type="button"
             onClick={() => setLegalTab('terms')}
-            className="font-semibold text-[#111111] underline underline-offset-2 hover:text-[#059669]"
+            className="font-semibold text-[#111827] underline underline-offset-2 hover:text-[#059669]"
           >
             Terms &amp; Conditions
           </button>
@@ -378,7 +306,7 @@ export function PricingScreen({
           <button
             type="button"
             onClick={() => setLegalTab('privacy')}
-            className="font-semibold text-[#111111] underline underline-offset-2 hover:text-[#059669]"
+            className="font-semibold text-[#111827] underline underline-offset-2 hover:text-[#059669]"
           >
             Privacy Policy
           </button>
@@ -396,7 +324,7 @@ export function PricingScreen({
         </p>
       </div>
 
-      {/* SIMULATED UPI / CARD CHECKOUT MODAL */}
+      {/* CASHFREE UPI / CARD CHECKOUT MODAL */}
       {checkoutPlan && (
         <div
           className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
@@ -404,41 +332,39 @@ export function PricingScreen({
           aria-modal="true"
           aria-labelledby="checkout-modal-title"
         >
-          <div className="w-full max-w-[400px] bg-white rounded-[24px] p-6 shadow-2xl space-y-5">
+          <div className="w-full max-w-[400px] bg-white rounded-[22px] border border-[#E5E7EB] p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between">
               <div>
                 <p className="text-[12px] font-semibold text-[#059669]">Instant Activation</p>
-                <h2 id="checkout-modal-title" className="font-display text-[20px] font-bold text-[#111111]">
+                <h2
+                  id="checkout-modal-title"
+                  className="font-display text-[20px] font-bold text-[#111827]"
+                >
                   Confirm {checkoutPlan.name}
                 </h2>
               </div>
               <button
                 type="button"
-                onClick={() => setCheckoutPlan(null)}
+                onClick={() => {
+                  setCheckoutPlan(null);
+                  setCheckoutError('');
+                }}
                 aria-label="Close checkout dialog"
-                className="w-9 h-9 rounded-full bg-[#F3F4F6] flex items-center justify-center text-[#111111]"
+                className="w-9 h-9 rounded-full bg-[#F3F4F6] flex items-center justify-center text-[#111827]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="rounded-2xl bg-[#F8F9FA] border border-black/[0.06] p-4 flex items-center justify-between">
+            <div className="rounded-[16px] bg-[#F8F9FA] border border-[#E5E7EB] p-4 flex items-center justify-between">
               <div>
-                <p className="text-[14px] font-semibold text-[#111111]">
-                  {checkoutPlan.name} ({billingCycle === 'yearly' ? 'Yearly' : 'Monthly'})
+                <p className="text-[14px] font-semibold text-[#111827]">
+                  {checkoutPlan.name} ({checkoutPlan.billingCycle === 'yearly' ? 'Yearly' : 'Monthly'})
                 </p>
-                <p className="text-[12px] text-[#5F5E62]">
-                  {billingCycle === 'yearly'
-                    ? checkoutPlan.yearlySavingsBadge
-                    : 'Billed monthly in INR'}
-                </p>
+                <p className="text-[12px] text-[#52525B]">{checkoutPlan.featureSummaryLabel}</p>
               </div>
-              <span className="font-display text-[22px] font-bold text-[#111111] tabular-nums">
-                {formatInr(
-                  billingCycle === 'yearly'
-                    ? checkoutPlan.yearlyPriceInr
-                    : checkoutPlan.monthlyPriceInr,
-                )}
+              <span className="font-display text-[22px] font-bold text-[#111827] tabular-nums shrink-0 ml-2">
+                {formatInr(checkoutPlan.priceInr)}
               </span>
             </div>
 
@@ -447,33 +373,33 @@ export function PricingScreen({
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('UPI')}
-                  className={`h-12 rounded-2xl border flex items-center justify-center gap-2 text-[14px] font-semibold transition-all ${
+                  className={`h-12 rounded-[14px] border flex items-center justify-center gap-2 text-[14px] font-semibold transition-all ${
                     paymentMethod === 'UPI'
-                      ? 'border-2 border-[#18181B] bg-[#F8F9FA] text-[#111111]'
-                      : 'border-black/[0.1] text-[#5F5E62]'
+                      ? 'border-2 border-[#111827] bg-[#F8F9FA] text-[#111827]'
+                      : 'border-[#E5E7EB] text-[#52525B]'
                   }`}
                 >
-                  <Smartphone className="w-4 h-4 text-[#10B981]" />
+                  <Smartphone className="w-4 h-4 text-[#059669]" />
                   <span>UPI / GPay</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('Card')}
-                  className={`h-12 rounded-2xl border flex items-center justify-center gap-2 text-[14px] font-semibold transition-all ${
+                  className={`h-12 rounded-[14px] border flex items-center justify-center gap-2 text-[14px] font-semibold transition-all ${
                     paymentMethod === 'Card'
-                      ? 'border-2 border-[#18181B] bg-[#F8F9FA] text-[#111111]'
-                      : 'border-black/[0.1] text-[#5F5E62]'
+                      ? 'border-2 border-[#111827] bg-[#F8F9FA] text-[#111827]'
+                      : 'border-[#E5E7EB] text-[#52525B]'
                   }`}
                 >
-                  <CreditCard className="w-4 h-4 text-[#18181B]" />
+                  <CreditCard className="w-4 h-4 text-[#111827]" />
                   <span>Card</span>
                 </button>
               </div>
 
               {paymentMethod === 'UPI' ? (
                 <div className="space-y-1.5">
-                  <label htmlFor="upi-input" className="block text-[13px] font-semibold text-[#111111]">
-                    UPI ID (Simulated Checkout)
+                  <label htmlFor="upi-input" className="block text-[13px] font-semibold text-[#111827]">
+                    UPI ID (Cashfree Checkout)
                   </label>
                   <input
                     id="upi-input"
@@ -481,13 +407,13 @@ export function PricingScreen({
                     value={upiId}
                     onChange={(e) => setUpiId(e.target.value)}
                     placeholder="yourname@okaxis"
-                    className="w-full h-12 px-3.5 rounded-xl border border-black/[0.12] text-[15px] focus:outline-none focus:border-[#18181B]"
+                    className="w-full h-12 px-3.5 rounded-xl border border-[#E5E7EB] text-[15px] focus:outline-none focus:border-[#111827]"
                   />
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  <label htmlFor="card-input" className="block text-[13px] font-semibold text-[#111111]">
-                    Card Ending Digits (Simulated Checkout)
+                  <label htmlFor="card-input" className="block text-[13px] font-semibold text-[#111827]">
+                    Card Ending Digits (Cashfree Checkout)
                   </label>
                   <input
                     id="card-input"
@@ -496,7 +422,7 @@ export function PricingScreen({
                     value={cardLast4}
                     onChange={(e) => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     placeholder="4242"
-                    className="w-full h-12 px-3.5 rounded-xl border border-black/[0.12] font-mono text-[15px] focus:outline-none focus:border-[#18181B]"
+                    className="w-full h-12 px-3.5 rounded-xl border border-[#E5E7EB] font-mono text-[15px] focus:outline-none focus:border-[#111827]"
                   />
                 </div>
               )}
@@ -507,18 +433,17 @@ export function PricingScreen({
                 </p>
               )}
 
-              {/* Clear Billing Period, Auto-Renewal & Cancellation Terms adjacent to Pay Button */}
               <div
                 data-testid="checkout-billing-terms"
-                className="rounded-2xl bg-[#F8F9FA] border border-black/[0.06] px-3.5 py-2.5 text-[11.5px] text-[#52525B] leading-relaxed space-y-1.5"
+                className="rounded-[16px] bg-[#F8F9FA] border border-[#E5E7EB] px-3.5 py-2.5 text-[11.5px] text-[#52525B] leading-relaxed space-y-1.5"
               >
-                <p className="font-semibold text-[#111111]">
+                <p className="font-semibold text-[#111827]">
                   Billing &amp; Cancellation Terms (Cashfree Payments)
                 </p>
                 <p>
-                  {billingCycle === 'yearly'
-                    ? `Billed annually at ${formatInr(checkoutPlan.yearlyPriceInr)}/year (365 days).`
-                    : `Billed monthly at ${formatInr(checkoutPlan.monthlyPriceInr)}/month (30 days).`}{' '}
+                  {checkoutPlan.billingCycle === 'yearly'
+                    ? `Billed annually at ${formatInr(checkoutPlan.priceInr)}/year (365 days).`
+                    : `Billed monthly at ${formatInr(checkoutPlan.priceInr)}/month (30 days).`}{' '}
                   Processed securely via Cashfree Payments. Plan auto-renews unless cancelled
                   anytime from Profile → Manage Subscription before renewal with no hidden fees.
                 </p>
@@ -526,7 +451,7 @@ export function PricingScreen({
                   <button
                     type="button"
                     onClick={() => setLegalTab('terms')}
-                    className="font-semibold text-[#111111] underline underline-offset-2 hover:text-[#059669]"
+                    className="font-semibold text-[#111827] underline underline-offset-2 hover:text-[#059669]"
                   >
                     Terms &amp; Conditions
                   </button>
@@ -534,7 +459,7 @@ export function PricingScreen({
                   <button
                     type="button"
                     onClick={() => setLegalTab('privacy')}
-                    className="font-semibold text-[#111111] underline underline-offset-2 hover:text-[#059669]"
+                    className="font-semibold text-[#111827] underline underline-offset-2 hover:text-[#059669]"
                   >
                     Privacy Policy
                   </button>
@@ -552,20 +477,18 @@ export function PricingScreen({
               <button
                 type="submit"
                 disabled={processing}
-                className="w-full h-13 rounded-full bg-[#18181B] text-white font-semibold text-[15px] hover:bg-[#27272A] transition-colors disabled:opacity-60"
+                data-testid="confirm-checkout-pay-btn"
+                className="w-full h-12 rounded-[14px] bg-[#111827] text-white font-semibold text-[15px] hover:bg-[#1F2937] transition-colors disabled:opacity-60"
               >
                 {processing
                   ? 'Verifying & Activating...'
-                  : `Pay ${formatInr(
-                      billingCycle === 'yearly'
-                        ? checkoutPlan.yearlyPriceInr
-                        : checkoutPlan.monthlyPriceInr,
-                    )} & Activate`}
+                  : `Pay ${formatInr(checkoutPlan.priceInr)} & Activate`}
               </button>
             </form>
           </div>
         </div>
       )}
+
       {legalTab && (
         <LegalDocumentsModal
           initialTab={legalTab}

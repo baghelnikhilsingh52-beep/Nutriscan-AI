@@ -57,6 +57,7 @@ import {
 import { CATEGORY_FALLBACK_PHOTO } from '../encyclopedia/foodCategoryImages';
 import { FoodDetailSheet } from '../encyclopedia/FoodDetailSheet';
 import { SmartBuyListModal } from '../encyclopedia/SmartBuyListModal';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
 
 interface BodyNutritionModalProps {
   account: UserAccount;
@@ -192,6 +193,8 @@ export function BodyNutritionModal({
   onLogMeal,
   onAskAiEducator,
 }: BodyNutritionModalProps) {
+  const { getQuota, tryConsumeCounter } = useUsageQuota();
+  const bodyQuota = getQuota('bodyChecksUsed');
   const [activeCode, setActiveCode] = useState<BodySystemCode | null>(initialSystemCode);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFood, setSelectedFood] = useState<FoodEncyclopediaItem | null>(null);
@@ -261,6 +264,13 @@ export function BodyNutritionModal({
     }, 2400);
   };
 
+  const handleSelectBodySystem = (code: BodySystemCode) => {
+    if (code === activeCode) return;
+    tryConsumeCounter('bodyChecksUsed', 'Body Impact Check (A–H)', () => {
+      setActiveCode(code);
+    });
+  };
+
   const handleAddToBuy = (item: FoodEncyclopediaItem) => {
     const updated = addFoodToBuyList(account.id, item);
     setBuyList(updated);
@@ -327,15 +337,23 @@ export function BodyNutritionModal({
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setBuyListOpen(true)}
-            data-testid="body-buy-list-btn"
-            className="h-9 px-3 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white text-[11.5px] font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
-          >
-            <ShoppingBag className="w-3.5 h-3.5" />
-            <span className="tabular-nums">Buy List ({totalBuyCount})</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              data-testid="body-quota-pill"
+              className="px-2 py-1 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[10.5px] font-semibold text-[#374151] tabular-nums whitespace-nowrap"
+            >
+              {bodyQuota.badgeText}
+            </span>
+            <button
+              type="button"
+              onClick={() => setBuyListOpen(true)}
+              data-testid="body-buy-list-btn"
+              className="h-9 px-3 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white text-[11.5px] font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span className="tabular-nums">Buy List ({totalBuyCount})</span>
+            </button>
+          </div>
         </header>
 
         {/* SCROLLABLE BODY */}
@@ -383,7 +401,7 @@ export function BodyNutritionModal({
                     <button
                       key={sys.code}
                       type="button"
-                      onClick={() => setActiveCode(sys.code)}
+                      onClick={() => handleSelectBodySystem(sys.code)}
                       data-testid={`body-jump-${sys.code}`}
                       className="h-8 px-3 rounded-full bg-white border border-[#E5E7EB] hover:border-[#111827] text-[11.5px] font-semibold text-[#111827] shrink-0 whitespace-nowrap inline-flex items-center gap-1 transition-colors"
                     >
@@ -419,7 +437,7 @@ export function BodyNutritionModal({
                       <button
                         key={system.code}
                         type="button"
-                        onClick={() => setActiveCode(system.code)}
+                        onClick={() => handleSelectBodySystem(system.code)}
                         data-testid={`body-system-card-${system.code}`}
                         className="w-full text-left bg-white rounded-[22px] border border-[#E5E7EB] hover:border-[#9CA3AF] p-4 shadow-[0_2px_10px_rgba(17,24,39,0.03)] transition-all active:scale-[0.99] space-y-2.5"
                       >
@@ -470,7 +488,7 @@ export function BodyNutritionModal({
                     <button
                       key={sys.code}
                       type="button"
-                      onClick={() => setActiveCode(sys.code)}
+                      onClick={() => handleSelectBodySystem(sys.code)}
                       className={`h-8 px-3 rounded-full text-[11.5px] font-semibold shrink-0 whitespace-nowrap transition-colors ${
                         active
                           ? 'bg-[#111827] text-white'

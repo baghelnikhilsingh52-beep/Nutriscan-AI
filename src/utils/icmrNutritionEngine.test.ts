@@ -83,3 +83,13 @@ test('Sample Indian Thali analysis recalculates deterministically when portions 
   assert.ok(largeDalAnalysis.totalProtein > baseAnalysis.totalProtein);
   assert.ok(largeDalAnalysis.micronutrients.fiber > baseAnalysis.micronutrients.fiber);
 });
+
+test('customGrams overrides preset multipliers for exact per-item gram precision scaling', () => {
+  const thali = createSampleIndianThaliItems();
+  const curd = thali[3]; // 100g base, 62 kcal, 3.5g P, 120mg Ca
+  const doubled = computeSingleItemNutrition({ ...curd, customGrams: 200 });
+  assert.equal(doubled.effectiveGrams, 200);
+  assert.equal(doubled.calories, 124);
+  assert.equal(doubled.protein, 7.0);
+  assert.equal(doubled.calciumMg, 240);
+});

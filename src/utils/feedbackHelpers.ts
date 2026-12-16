@@ -49,8 +49,13 @@ export function formatIstTimestamp(date: Date = new Date()): string {
   }
 }
 
-export function resolvePlanSummaryLabel(tier: string): 'Trial' | 'Basic' | 'Pro' {
+export function resolvePlanSummaryLabel(
+  tier: string,
+): 'Starter' | 'Plus' | 'Pro' | 'Elite' | 'Basic' | 'Trial' {
+  if (tier === 'elite') return 'Elite';
   if (tier === 'pro') return 'Pro';
+  if (tier === 'plus') return 'Plus';
+  if (tier === 'starter') return 'Starter';
   if (tier === 'basic') return 'Basic';
   return 'Trial';
 }
@@ -73,9 +78,9 @@ export function buildFormSubmitFeedbackPayload(
     'rating' | 'topics' | 'message' | 'userName' | 'userEmail' | 'userMobile' | 'activePlan' | 'submittedAtIst'
   >,
 ): FormSubmitFeedbackPayload {
-  const safeName = record.userName.trim() || 'NutriScan Member';
+  const safeName = record.userName.trim() || 'HealthNutri Member';
   return {
-    _subject: `NutriScan AI Feedback: ${record.rating} — from ${safeName}`,
+    _subject: `HealthNutri AI Feedback: ${record.rating} — from ${safeName}`,
     Rating: record.rating,
     Topics: record.topics.length > 0 ? record.topics.join(', ') : 'General Experience',
     Message: record.message.trim() || '(No additional message provided)',

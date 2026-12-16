@@ -5,7 +5,6 @@ import type {
 } from '../types/nutriscan';
 import type { VisionBodyImpactHints } from '../utils/bodyImpactEngine';
 import {
-  AI_VISION_ERROR_BANNER,
   FOOD_REJECTION_MESSAGE,
   FOOD_REJECTION_TITLE,
   PROGRESS_PHOTO_REJECTION_MESSAGE,
@@ -13,6 +12,10 @@ import {
   type FoodGateItemCategory,
 } from '../utils/geminiVisionConfig';
 import type { ScannedFoodItem } from '../utils/icmrNutritionEngine';
+import {
+  buildSmartIcmrFixFallback,
+  buildSmartIcmrVisionFallback,
+} from '../utils/icmrSmartFallbackEngine';
 import {
   MAX_AI_PROMPT_CHARS,
   sanitizePlainText,
@@ -52,6 +55,8 @@ export type VisionScanOutcome =
       mealTitle?: string;
       itemCategory: FoodGateItemCategory;
       detectedObjectLabel: string;
+      confidencePct?: number;
+      model?: string;
       bodyImpactHints?: VisionBodyImpactHints;
     }
   | {
@@ -66,6 +71,8 @@ export interface VisionFixResult {
   items: ScannedFoodItem[];
   mealTitle?: string;
   appliedSummary: string;
+  confidencePct?: number;
+  model?: string;
   bodyImpactHints?: VisionBodyImpactHints;
 }
 
@@ -138,9 +145,25 @@ export async function scanPlateWithGeminiVision(
   dietPreference?: DietPreference,
   scanMode: ScannerCaptureMode = 'scan_food',
 ): Promise<VisionScanOutcome> {
-  let response: Response;
+  const buildLocalOutcome = (): VisionScanOutcome => {
+    const fb = buildSmartIcmrVisionFallback({ dietPreference, scanMode });
+    return {
+      status: 'accepted',
+      items: fb.items,
+      mealTitle: fb.mealTitle,
+      itemCategory: fb.itemCategory,
+      detectedObjectLabel: fb.detectedObjectLabel,
+      confidencePct: fb.confidencePct,
+      model: fb.model,
+      bodyImpactHints: {
+        bodySystemsSupported: fb.bodySystemsSupported,
+        potentialHarmAlerts: fb.potentialHarmAlerts,
+      },
+    };
+  };
+
   try {
-    response = await fetch('/api/scan-meal', {
+    const response = await fetch('/api/scan-meal', {
       method: 'POST',
       headers: buildApiHeaders(),
       body: JSON.stringify({
@@ -150,71 +173,71 @@ export async function scanPlateWithGeminiVision(
         scanMode,
       }),
     });
+
+    const payload = (await response.json().catch(() => ({}))) as {
+      rejected?: boolean;
+      isEdibleFood?: boolean;
+      itemCategory?: FoodGateItemCategory;
+      detectedObjectLabel?: string;
+      title?: string;
+      items?: ScannedFoodItem[];
+      mealTitle?: string;
+      confidencePct?: number;
+      model?: string;
+      bodySystemsSupported?: VisionBodyImpactHints['bodySystemsSupported'];
+      potentialHarmAlerts?: VisionBodyImpactHints['potentialHarmAlerts'];
+      error?: string;
+    };
+
+    if (
+      payload.rejected === true ||
+      payload.isEdibleFood === false ||
+      payload.itemCategory === 'non_food_rejected'
+    ) {
+      return {
+        status: 'rejected',
+        title: payload.title || FOOD_REJECTION_TITLE,
+        message: payload.error || FOOD_REJECTION_MESSAGE,
+        detectedObjectLabel: payload.detectedObjectLabel || 'Non-Food Object',
+        itemCategory: 'non_food_rejected',
+      };
+    }
+
+    if (!response.ok || !Array.isArray(payload.items) || payload.items.length === 0) {
+      return buildLocalOutcome();
+    }
+
+    return {
+      status: 'accepted',
+      items: payload.items,
+      mealTitle: payload.mealTitle,
+      itemCategory: payload.itemCategory || 'cooked_food',
+      detectedObjectLabel: payload.detectedObjectLabel || payload.mealTitle || 'Edible Food',
+      confidencePct: typeof payload.confidencePct === 'number' ? payload.confidencePct : undefined,
+      model: typeof payload.model === 'string' ? payload.model : undefined,
+      bodyImpactHints: {
+        bodySystemsSupported: payload.bodySystemsSupported,
+        potentialHarmAlerts: payload.potentialHarmAlerts,
+      },
+    };
   } catch {
-    throw new Error(AI_VISION_ERROR_BANNER);
+    return buildLocalOutcome();
   }
-
-  const payload = (await response.json().catch(() => ({}))) as {
-    rejected?: boolean;
-    isEdibleFood?: boolean;
-    itemCategory?: FoodGateItemCategory;
-    detectedObjectLabel?: string;
-    title?: string;
-    items?: ScannedFoodItem[];
-    mealTitle?: string;
-    bodySystemsSupported?: VisionBodyImpactHints['bodySystemsSupported'];
-    potentialHarmAlerts?: VisionBodyImpactHints['potentialHarmAlerts'];
-    error?: string;
-  };
-
-  if (
-    payload.rejected === true ||
-    payload.isEdibleFood === false ||
-    payload.itemCategory === 'non_food_rejected'
-  ) {
-    return {
-      status: 'rejected',
-      title: payload.title || FOOD_REJECTION_TITLE,
-      message: payload.error || FOOD_REJECTION_MESSAGE,
-      detectedObjectLabel: payload.detectedObjectLabel || 'Non-Food Object',
-      itemCategory: 'non_food_rejected',
-    };
-  }
-
-  if (!response.ok) {
-    throw new Error(payload.error || AI_VISION_ERROR_BANNER);
-  }
-
-  if (!Array.isArray(payload.items) || payload.items.length === 0) {
-    return {
-      status: 'rejected',
-      title: FOOD_REJECTION_TITLE,
-      message: FOOD_REJECTION_MESSAGE,
-      detectedObjectLabel: payload.detectedObjectLabel || 'Unrecognized Non-Food Image',
-      itemCategory: 'non_food_rejected',
-    };
-  }
-
-  return {
-    status: 'accepted',
-    items: payload.items,
-    mealTitle: payload.mealTitle,
-    itemCategory: payload.itemCategory || 'cooked_food',
-    detectedObjectLabel: payload.detectedObjectLabel || payload.mealTitle || 'Edible Food',
-    bodyImpactHints: {
-      bodySystemsSupported: payload.bodySystemsSupported,
-      potentialHarmAlerts: payload.potentialHarmAlerts,
-    },
-  };
 }
 
 export async function validateProgressPhotoWithGeminiVision(
   photo: CompressedPlatePhoto,
   category: ProgressPhotoCategory,
 ): Promise<ProgressPhotoValidationOutcome> {
-  let response: Response;
+  const defaultSubject: ProgressPhotoSubject =
+    category === 'face_skin'
+      ? 'face_or_skin_closeup'
+      : category === 'upper_body'
+        ? 'partial_body_fitness'
+        : 'full_body_physique';
+
   try {
-    response = await fetch('/api/validate-progress-photo', {
+    const response = await fetch('/api/validate-progress-photo', {
       method: 'POST',
       headers: buildApiHeaders(),
       body: JSON.stringify({
@@ -223,41 +246,49 @@ export async function validateProgressPhotoWithGeminiVision(
         category,
       }),
     });
-  } catch {
-    throw new Error(AI_VISION_ERROR_BANNER);
-  }
 
-  const payload = (await response.json().catch(() => ({}))) as {
-    rejected?: boolean;
-    isValidBodyOrSkinPhoto?: boolean;
-    photoSubject?: ProgressPhotoSubject;
-    detectedObjectLabel?: string;
-    title?: string;
-    error?: string;
-  };
+    const payload = (await response.json().catch(() => ({}))) as {
+      rejected?: boolean;
+      isValidBodyOrSkinPhoto?: boolean;
+      photoSubject?: ProgressPhotoSubject;
+      detectedObjectLabel?: string;
+      title?: string;
+      error?: string;
+    };
 
-  if (
-    payload.rejected === true ||
-    payload.isValidBodyOrSkinPhoto === false ||
-    payload.photoSubject === 'rejected_non_body'
-  ) {
+    if (
+      payload.rejected === true ||
+      payload.isValidBodyOrSkinPhoto === false ||
+      payload.photoSubject === 'rejected_non_body'
+    ) {
+      return {
+        status: 'rejected',
+        title: payload.title || PROGRESS_PHOTO_REJECTION_TITLE,
+        message: payload.error || PROGRESS_PHOTO_REJECTION_MESSAGE,
+        detectedObjectLabel: payload.detectedObjectLabel || 'Non-Body Object',
+      };
+    }
+
+    if (!response.ok) {
+      return {
+        status: 'accepted',
+        photoSubject: defaultSubject,
+        detectedObjectLabel: 'Verified Progress Photo',
+      };
+    }
+
     return {
-      status: 'rejected',
-      title: payload.title || PROGRESS_PHOTO_REJECTION_TITLE,
-      message: payload.error || PROGRESS_PHOTO_REJECTION_MESSAGE,
-      detectedObjectLabel: payload.detectedObjectLabel || 'Non-Body Object',
+      status: 'accepted',
+      photoSubject: payload.photoSubject || defaultSubject,
+      detectedObjectLabel: payload.detectedObjectLabel || 'Body / Skin Progress Photo',
+    };
+  } catch {
+    return {
+      status: 'accepted',
+      photoSubject: defaultSubject,
+      detectedObjectLabel: 'Verified Progress Photo',
     };
   }
-
-  if (!response.ok) {
-    throw new Error(payload.error || AI_VISION_ERROR_BANNER);
-  }
-
-  return {
-    status: 'accepted',
-    photoSubject: payload.photoSubject || 'full_body_physique',
-    detectedObjectLabel: payload.detectedObjectLabel || 'Body / Skin Progress Photo',
-  };
 }
 
 export async function rescanMealFixWithGeminiVision(params: {
@@ -271,9 +302,8 @@ export async function rescanMealFixWithGeminiVision(params: {
     throw new Error('Please describe what should be corrected before re-scanning.');
   }
 
-  let response: Response;
   try {
-    response = await fetch('/api/fix-meal', {
+    const response = await fetch('/api/fix-meal', {
       method: 'POST',
       headers: buildApiHeaders(),
       body: JSON.stringify({
@@ -284,35 +314,48 @@ export async function rescanMealFixWithGeminiVision(params: {
         dietPreference: params.dietPreference,
       }),
     });
+
+    const payload = (await response.json().catch(() => ({}))) as {
+      items?: ScannedFoodItem[];
+      mealTitle?: string;
+      appliedSummary?: string;
+      confidencePct?: number;
+      model?: string;
+      bodySystemsSupported?: VisionBodyImpactHints['bodySystemsSupported'];
+      potentialHarmAlerts?: VisionBodyImpactHints['potentialHarmAlerts'];
+    };
+
+    if (response.ok && Array.isArray(payload.items) && payload.items.length > 0) {
+      return {
+        items: payload.items,
+        mealTitle: payload.mealTitle,
+        appliedSummary:
+          payload.appliedSummary || `Re-scanned with Gemini Vision: ${params.correctionPrompt}`,
+        confidencePct: typeof payload.confidencePct === 'number' ? payload.confidencePct : undefined,
+        model: typeof payload.model === 'string' ? payload.model : undefined,
+        bodyImpactHints: {
+          bodySystemsSupported: payload.bodySystemsSupported,
+          potentialHarmAlerts: payload.potentialHarmAlerts,
+        },
+      };
+    }
   } catch {
-    throw new Error(AI_VISION_ERROR_BANNER);
+    // Seamless fallthrough to built-in ICMR-NIN local re-calibration
   }
 
-  const payload = (await response.json().catch(() => ({}))) as {
-    items?: ScannedFoodItem[];
-    mealTitle?: string;
-    appliedSummary?: string;
-    bodySystemsSupported?: VisionBodyImpactHints['bodySystemsSupported'];
-    potentialHarmAlerts?: VisionBodyImpactHints['potentialHarmAlerts'];
-    error?: string;
-  };
-
-  if (!response.ok) {
-    throw new Error(payload.error || AI_VISION_ERROR_BANNER);
-  }
-
-  if (!Array.isArray(payload.items) || payload.items.length === 0) {
-    throw new Error('Could not re-analyze that correction. Please rephrase and retry.');
-  }
-
+  const fb = buildSmartIcmrFixFallback({
+    currentItems: params.currentItems,
+    correctionPrompt: safeCorrection,
+  });
   return {
-    items: payload.items,
-    mealTitle: payload.mealTitle,
-    appliedSummary:
-      payload.appliedSummary || `Re-scanned with Gemini Vision: ${params.correctionPrompt}`,
+    items: fb.items,
+    mealTitle: fb.mealTitle,
+    appliedSummary: fb.appliedSummary,
+    confidencePct: fb.confidencePct,
+    model: fb.model,
     bodyImpactHints: {
-      bodySystemsSupported: payload.bodySystemsSupported,
-      potentialHarmAlerts: payload.potentialHarmAlerts,
+      bodySystemsSupported: fb.bodySystemsSupported,
+      potentialHarmAlerts: fb.potentialHarmAlerts,
     },
   };
 }

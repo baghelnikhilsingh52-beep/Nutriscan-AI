@@ -93,24 +93,35 @@ test('normalizeLocalShopResults sanitizes shop fields, validates tel/maps URLs, 
 
   assert.equal(shops.length, 2);
   assert.equal(shops[0].name, 'Phoolbagh Sabzi Mandi');
-  assert.equal(shops[0].category, 'Vegetables & Fruits');
+  assert.equal(shops[0].category, 'Fresh Sabzi & Fruit Mandi');
   assert.equal(shops[0].telHref, 'tel:+917512345678');
   assert.ok(shops[0].mapsUrl.startsWith('https://www.google.com/maps/search/'));
   assert.equal(shops[0].isLiveGrounded, true);
 
-  assert.equal(shops[1].category, 'Dairy & Paneer');
+  assert.equal(shops[1].category, 'Dairy & Paneer Booths');
   assert.equal(shops[1].telHref, null);
 });
 
-test('getFallbackLocalShopsForCity covers all 4 requested Indian local shop categories', () => {
+test('getFallbackLocalShopsForCity covers all 4 requested Indian grocery categories across cities', () => {
   const gwaliorShops = getFallbackLocalShopsForCity(GWALIOR);
-  assert.equal(gwaliorShops.length, 4);
+  assert.ok(gwaliorShops.length >= 4);
   const categories = new Set(gwaliorShops.map((s) => s.category));
-  assert.ok(categories.has('Vegetables & Fruits'));
-  assert.ok(categories.has('Dairy & Paneer'));
-  assert.ok(categories.has('Organic Grocery'));
-  assert.ok(categories.has('Home-Cooked Meals'));
+  assert.ok(categories.has('Kirana, Atta, Dal & Masale Stores'));
+  assert.ok(categories.has('Fresh Sabzi & Fruit Mandi'));
+  assert.ok(categories.has('Dry Fruits & Organic Marts'));
+  assert.ok(categories.has('Dairy & Paneer Booths'));
   assert.ok(gwaliorShops.every((s) => s.mapsUrl.startsWith('https://www.google.com/maps/search/')));
+
+  for (const cityName of ['Bhopal', 'Indore', 'Delhi', 'Mumbai', 'Jaipur']) {
+    const cityShops = getFallbackLocalShopsForCity({
+      label: cityName,
+      city: cityName,
+      state: 'India',
+      region: 'MP',
+    });
+    const cityCats = new Set(cityShops.map((s) => s.category));
+    assert.equal(cityCats.size, 4, `${cityName} should cover all 4 local shop categories`);
+  }
 });
 
 test('buildWhatsAppOrderMessage and buildWhatsAppOrderHref include items, quantities, and city', () => {

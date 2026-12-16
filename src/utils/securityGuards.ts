@@ -1,5 +1,5 @@
 /**
- * Shared Pre-Launch Security Guards for NutriScan AI (Client & Server).
+ * Shared Pre-Launch Security Guards for HealthNutri AI (Client & Server).
  * Kept dependency-free so Node 22 (`node server.ts`) and Vite bundles share identical validation rules.
  */
 
@@ -14,13 +14,25 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 export const AUTHORITATIVE_PLAN_PRICES_INR = {
-  basic: {
+  starter: {
     monthly: 300,
-    yearly: 3000,
+    yearly: 300,
+  },
+  plus: {
+    monthly: 500,
+    yearly: 500,
   },
   pro: {
     monthly: 500,
+    yearly: 3000,
+  },
+  elite: {
+    monthly: 4500,
     yearly: 4500,
+  },
+  basic: {
+    monthly: 300,
+    yearly: 3000,
   },
 } as const;
 
@@ -183,18 +195,24 @@ export function resolveAuthoritativePlanPrice(
       autoRenewNotice: string;
     }
   | { ok: false; error: string } {
-  if (planId !== 'basic' && planId !== 'pro') {
+  if (
+    planId !== 'starter' &&
+    planId !== 'plus' &&
+    planId !== 'pro' &&
+    planId !== 'elite' &&
+    planId !== 'basic'
+  ) {
     return { ok: false, error: 'Invalid subscription plan selected.' };
   }
   if (cycle !== 'monthly' && cycle !== 'yearly') {
     return { ok: false, error: 'Invalid billing cycle selected.' };
   }
   const amountInr = AUTHORITATIVE_PLAN_PRICES_INR[planId][cycle];
-  const billingPeriodLabel = cycle === 'yearly' ? 'Billed annually (365 days)' : 'Billed monthly (30 days)';
-  const autoRenewNotice =
-    cycle === 'yearly'
-      ? `₹${amountInr.toLocaleString('en-IN')}/year. Auto-renews annually unless cancelled anytime in Profile before renewal.`
-      : `₹${amountInr.toLocaleString('en-IN')}/month. Auto-renews monthly unless cancelled anytime in Profile before renewal.`;
+  const isYearlyPlan = planId === 'pro' || planId === 'elite' ? cycle === 'yearly' : cycle === 'yearly' && planId === 'basic';
+  const billingPeriodLabel = isYearlyPlan ? 'Billed annually (365 days)' : 'Billed monthly (30 days)';
+  const autoRenewNotice = isYearlyPlan
+    ? `₹${amountInr.toLocaleString('en-IN')}/year. Auto-renews annually unless cancelled anytime in Profile before renewal.`
+    : `₹${amountInr.toLocaleString('en-IN')}/month. Auto-renews monthly unless cancelled anytime in Profile before renewal.`;
 
   return {
     ok: true,
@@ -216,7 +234,14 @@ export function canAccountClaimFreeTrial(params: {
   trialUsed?: boolean;
   hasChosenPlan?: boolean;
 }): boolean {
-  if (params.tier === 'trial_expired' || params.tier === 'basic' || params.tier === 'pro') {
+  if (
+    params.tier === 'trial_expired' ||
+    params.tier === 'basic' ||
+    params.tier === 'starter' ||
+    params.tier === 'plus' ||
+    params.tier === 'pro' ||
+    params.tier === 'elite'
+  ) {
     return false;
   }
   if (params.trialUsed === true && params.hasChosenPlan === true) {

@@ -3,12 +3,17 @@ import type {
   AiCoachMessage,
   UserAccount,
 } from '../types/nutriscan';
-
+import type { CoachTodayHabitsContext } from '../utils/aiCoachHelpers';
 import {
   getFitnessActivityById,
   type FitnessActivityId,
 } from '../utils/fitnessNutritionEngine';
+import {
+  formatRiskProfilePromptContext,
+  type UserFoodRiskProfile,
+} from '../utils/foodRiskAnalyzerEngine';
 import { buildActivityHydrationReminder } from '../utils/holisticSyncEngine';
+import { buildSmartIcmrCoachFallback } from '../utils/icmrSmartFallbackEngine';
 
 export interface AiCoachResponse {
   reply: string;
@@ -22,6 +27,9 @@ export async function askGoogleGroundedAiCoach(input: {
   message: string;
   history: AiCoachMessage[];
   activeActivityId?: FitnessActivityId;
+  selectedCityLabel?: string;
+  todayHabits?: CoachTodayHabitsContext;
+  riskProfile?: UserFoodRiskProfile;
 }): Promise<AiCoachResponse> {
   const safeUserHeader = (input.account.firebaseUid || input.account.id || 'member')
     .replace(/[^a-zA-Z0-9_-]/g, '')
@@ -37,49 +45,69 @@ export async function askGoogleGroundedAiCoach(input: {
       )
     : undefined;
 
-  const res = await fetch('/api/ai-coach', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-nutriscan-user': safeUserHeader || 'member',
-    },
-    body: JSON.stringify({
-      message: input.message,
-      history: input.history
-        .filter((m) => !m.isError)
-        .slice(-6)
-        .map((m) => ({ role: m.role, text: m.text })),
-      profile: {
-        dietPreference: input.account.onboarding.dietPreference,
-        age: input.account.targets.age,
-        weightKg: input.account.onboarding.currentWeightKg,
-        mainGoal: input.account.onboarding.mainGoal,
-        allergies: input.account.onboarding.allergies,
-        language: input.account.onboarding.language,
-        dailyCalories: input.account.targets.dailyCalories,
-        proteinGrams: input.account.targets.proteinGrams,
-        city: input.account.onboarding.city,
-        activeActivityName: activityProfile?.name,
-        activeActivityFocus: activityProfile?.focusSummary,
-        hydrationReminder,
-      },
-    }),
-  });
+  const riskContext = input.riskProfile
+    ? formatRiskProfilePromptContext(input.riskProfile)
+    : null;
+  const mergedAllergies = Array.from(
+    new Set([
+      ...(input.account.onboarding.allergies ?? []).filter((a) => a && a !== 'none'),
+      ...(riskContext?.allergyLabels ?? []),
+    ]),
+  );
 
-  const data = (await res.json().catch(() => ({}))) as Partial<AiCoachResponse> & {
-    error?: string;
+  const profilePayload = {
+    dietPreference: input.account.onboarding.dietPreference,
+    age: input.account.targets.age,
+    weightKg: input.account.onboarding.currentWeightKg,
+    mainGoal: input.account.onboarding.mainGoal,
+    allergies: mergedAllergies,
+    customAllergies: riskContext?.customAllergies ?? [],
+    dietaryCautions: riskContext?.cautionLabels ?? [],
+    language: input.account.onboarding.language,
+    dailyCalories: input.account.targets.dailyCalories,
+    proteinGrams: input.account.targets.proteinGrams,
+    city: input.selectedCityLabel || input.account.onboarding.city,
+    activeActivityName: activityProfile?.name,
+    activeActivityFocus: activityProfile?.focusSummary,
+    hydrationReminder,
+    todayHabits: input.todayHabits,
   };
 
-  if (!res.ok || !data.reply) {
-    throw new Error(
-      data.error || 'AI Coach connection failed — please check API key or retry.',
-    );
+  try {
+    const res = await fetch('/api/ai-coach', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-nutriscan-user': safeUserHeader || 'member',
+      },
+      body: JSON.stringify({
+        message: input.message,
+        history: input.history
+          .filter((m) => !m.isError)
+          .slice(-6)
+          .map((m) => ({ role: m.role, text: m.text })),
+        profile: profilePayload,
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Partial<AiCoachResponse> & {
+      error?: string;
+    };
+
+    if (res.ok && data.reply) {
+      return {
+        reply: data.reply,
+        sources: Array.isArray(data.sources) ? data.sources : [],
+        model: data.model || 'gemini-2.5-flash',
+        grounded: Boolean(data.grounded),
+      };
+    }
+  } catch {
+    // Seamless fallthrough to built-in ICMR-NIN Smart Indian Nutrition Engine
   }
 
-  return {
-    reply: data.reply,
-    sources: Array.isArray(data.sources) ? data.sources : [],
-    model: data.model || 'gemini-2.5-flash',
-    grounded: Boolean(data.grounded),
-  };
+  return buildSmartIcmrCoachFallback({
+    message: input.message,
+    profile: profilePayload,
+  });
 }

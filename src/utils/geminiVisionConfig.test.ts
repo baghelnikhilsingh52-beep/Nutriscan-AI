@@ -9,8 +9,8 @@ import {
   sanitizeVisionItems,
 } from './geminiVisionConfig';
 
-test('Gemini Vision uses active gemini-3.5-flash-lite at deterministic temperature 0.1', () => {
-  assert.equal(GEMINI_VISION_MODEL, 'gemini-3.5-flash-lite');
+test('Gemini Vision uses active gemini-2.5-flash at deterministic temperature 0.1', () => {
+  assert.equal(GEMINI_VISION_MODEL, 'gemini-2.5-flash');
   assert.equal(GEMINI_VISION_TEMPERATURE, 0.1);
   assert.equal(
     AI_VISION_ERROR_BANNER,

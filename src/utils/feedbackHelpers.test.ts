@@ -38,7 +38,7 @@ test('buildFormSubmitFeedbackPayload formats exact FormSubmit JSON schema and su
     submittedAtIst: '13 Dec 2026, 02:30 pm',
   });
 
-  assert.equal(payload._subject, 'NutriScan AI Feedback: Amazing — from Aarav Sharma');
+  assert.equal(payload._subject, 'HealthNutri AI Feedback: Amazing — from Aarav Sharma');
   assert.equal(payload.Rating, 'Amazing');
   assert.equal(payload.Topics, 'AI Food Scanner, Nutrition Accuracy');
   assert.equal(payload.Message, 'Besan Kadhi detection is spot on!');
@@ -48,8 +48,11 @@ test('buildFormSubmitFeedbackPayload formats exact FormSubmit JSON schema and su
   assert.equal(payload.Active_Plan, 'Pro');
   assert.equal(payload.Submitted_At, '13 Dec 2026, 02:30 pm');
   assert.equal(resolvePlanSummaryLabel('trial_active'), 'Trial');
-  assert.equal(resolvePlanSummaryLabel('basic'), 'Basic');
+  assert.equal(resolvePlanSummaryLabel('starter'), 'Starter');
+  assert.equal(resolvePlanSummaryLabel('plus'), 'Plus');
   assert.equal(resolvePlanSummaryLabel('pro'), 'Pro');
+  assert.equal(resolvePlanSummaryLabel('elite'), 'Elite');
+  assert.equal(resolvePlanSummaryLabel('basic'), 'Basic');
 });
 
 test('filterFeedbackByRating and countFeedbackByRating accurately filter admin entries', () => {

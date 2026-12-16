@@ -19,6 +19,7 @@ export interface PdfReportOptions {
   range: PdfReportRange;
   includeWeeklyPlan: boolean;
   referenceDate?: Date;
+  logoDataUrl?: string | null;
 }
 
 export interface PdfMealLogRow {
@@ -84,7 +85,7 @@ function inferCookingStyle(mealName: string, smartTip?: string): string {
 }
 
 export function getPdfReportFileName(referenceDate: Date = new Date()): string {
-  return `NutriScan_Food_Report_${formatLocalDateKey(referenceDate)}.pdf`;
+  return `HealthNutri_Food_Report_${formatLocalDateKey(referenceDate)}.pdf`;
 }
 
 export function buildPdfReportDataset(
@@ -233,21 +234,33 @@ export function downloadFoodReportPdf(
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
 
-  // 1. Header Banner (Deep Emerald + Champagne Gold Accent)
+  // 1. Header Banner (Deep Emerald + Champagne Gold Accent + Official Brand Logo)
   doc.setFillColor(6, 24, 18);
   doc.rect(0, 0, pageWidth, 84, 'F');
   doc.setFillColor(212, 175, 55);
   doc.rect(0, 81, pageWidth, 3, 'F');
 
+  let titleStartX = 40;
+  if (options.logoDataUrl) {
+    try {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(40, 19, 44, 44, 9, 9, 'F');
+      doc.addImage(options.logoDataUrl, 'PNG', 43, 22, 38, 38);
+      titleStartX = 96;
+    } catch {
+      titleStartX = 40;
+    }
+  }
+
   doc.setTextColor(250, 248, 242);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(20);
-  doc.text('NutriScan AI — Food & Nutrition Report', 40, 38);
+  doc.text('HealthNutri AI — Food & Nutrition Report', titleStartX, 38);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.setTextColor(167, 243, 208);
-  doc.text(`Period: ${dataset.periodLabel}   |   Generated: ${dataset.generatedLabel}`, 40, 60);
+  doc.text(`Period: ${dataset.periodLabel}   |   Generated: ${dataset.generatedLabel}`, titleStartX, 60);
 
   // 2. User Profile Block
   let cursorY = 104;
@@ -406,7 +419,7 @@ export function downloadFoodReportPdf(
     doc.setFontSize(8);
     doc.setTextColor(113, 113, 122);
     doc.text(
-      `NutriScan AI — Personalized Indian Nutrition Intelligence  |  Page ${i} of ${pageCount}`,
+      `HealthNutri AI — Personalized Indian Nutrition Intelligence  |  Page ${i} of ${pageCount}`,
       40,
       doc.internal.pageSize.getHeight() - 22,
     );

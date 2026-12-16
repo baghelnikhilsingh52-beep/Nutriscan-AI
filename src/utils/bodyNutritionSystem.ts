@@ -26,7 +26,7 @@ export interface BodySystemGuide {
 }
 
 export const BODY_NUTRITION_SAFETY_BANNER =
-  'Educational Nutrition Guidance Only: NutriScan AI explains how everyday foods and nutrients support normal body functions. We do NOT provide medicines, prescriptions, or disease cures. If you have any illness, symptom, or medical condition, please consult a qualified doctor directly.';
+  'Educational Nutrition Guidance Only: HealthNutri AI explains how everyday foods and nutrients support normal body functions. We do NOT provide medicines, prescriptions, or disease cures. If you have any illness, symptom, or medical condition, please consult a qualified doctor directly.';
 
 export const BODY_NUTRITION_SYSTEMS: BodySystemGuide[] = [
   {

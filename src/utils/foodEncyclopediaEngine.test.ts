@@ -180,3 +180,154 @@ test('Part 2 smart default cooking method, raw-vs-cooked-vs-ghee flour transitio
     assert.equal(bar.unit, 'mg');
   }
 });
+
+test('contains every mandatory pre-loaded fruit, vegetable, dry fruit, grain/roti, dal, dairy, packaged & state food', () => {
+  const mandatoryFoods = [
+    // Fruits (26)
+    'Amla', 'Guava', 'Blueberry', 'Apple', 'Banana', 'Mango', 'Papaya', 'Pomegranate', 'Orange', 'Watermelon',
+    'Muskmelon', 'Grapes', 'Kiwi', 'Pineapple', 'Strawberry', 'Coconut', 'Jamun', 'Custard Apple', 'Ripe Jackfruit',
+    'Lychee', 'Dates', 'Chikoo', 'Ber', 'Bael', 'Dragon Fruit', 'Avocado',
+    // Vegetables (36)
+    'Beetroot', 'Coriander', 'Spinach', 'Fenugreek', 'Bathua', 'Sarson Saag', 'Chaulai', 'Poi Saag', 'Bottle Gourd',
+    'Ridge Gourd', 'Okra', 'Bitter Gourd', 'Brinjal', 'Potato', 'Sweet Potato', 'Carrot', 'Radish', 'Cauliflower',
+    'Cabbage', 'Broccoli', 'Tomato', 'Onion', 'Garlic', 'Ginger', 'Pumpkin', 'Pointed Gourd', 'Ivy Gourd',
+    'Spiny Gourd', 'Drumstick', 'Taro Root', 'Elephant Foot Yam', 'Lotus Stem', 'Raw Banana', 'Snake Gourd',
+    'Tinda', 'Raw Jackfruit',
+    // Dry Fruits & Seeds (12)
+    'Almonds', 'Cashews', 'Walnuts', 'Pistachios', 'Raisins', 'Figs', 'Chia Seeds', 'Flax Seeds', 'Pumpkin Seeds',
+    'Sunflower Seeds', 'Sesame Seeds', 'Makhana',
+    // Grains, Atta & Rotis (12)
+    'Whole Wheat Atta', 'Plain Tawa Phulka Roti', 'Ghee-Applied Roti', 'Multigrain Roti', 'Bajra Roti', 'Jowar Roti',
+    'Ragi Roti', 'Oats', 'Brown Rice', 'White Rice', 'Red Rice', 'Quinoa',
+    // Dal, Dairy, Packaged & State Foods (40)
+    'Moong Dal', 'Masoor Dal', 'Toor Dal', 'Urad Dal', 'Chana Dal', 'Rajma', 'Kabuli Chana', 'Kala Chana', 'Soybeans',
+    'Cow Milk', 'Buffalo Milk', 'Toned Milk', 'Skimmed Milk', 'Curd', 'Greek Yogurt', 'Chaas', 'Malai Paneer',
+    'Desi Ghee', 'Mustard Oil', 'Groundnut Oil', 'Coconut Oil', 'Jaggery', 'Honey', 'Multigrain Bread', 'Peanut Butter',
+    'Indori Poha', 'Dal Bafla', 'Makki Ki Roti', 'Dal Baati Churma', 'Dhokla', 'Thepla', 'Misal Pav', 'Idli', 'Dosa',
+    'Sambar', 'Fish Curry', 'Litti Chokha', 'Kadhi Chawal', 'Kashmiri Kahwa', 'Bamboo Shoot',
+  ];
+
+  assert.ok(FOOD_ENCYCLOPEDIA_ITEMS.length >= 150, `Expected >= 150 items, got ${FOOD_ENCYCLOPEDIA_ITEMS.length}`);
+
+  for (const name of mandatoryFoods) {
+    const matches = filterEncyclopediaFoods(FOOD_ENCYCLOPEDIA_ITEMS, {
+      query: name,
+      letter: 'All',
+      category: 'All 8 Categories',
+      region: 'All',
+    });
+    assert.ok(matches.length >= 1, `Mandatory food missing from pre-loaded catalog: ${name}`);
+  }
+});
+
+test('smart multi-language alias & typo-tolerant search matches misspelled and Hindi queries immediately', () => {
+  const cases: Array<[string, string]> = [
+    ['beatroot', 'veg_chukandar'],
+    ['chokandar', 'veg_chukandar'],
+    ['चुकंदर', 'veg_chukandar'],
+    ['corrinder', 'veg_hara_dhaniya'],
+    ['corriander', 'veg_hara_dhaniya'],
+    ['dhaniya', 'veg_hara_dhaniya'],
+    ['धनिया', 'veg_hara_dhaniya'],
+    ['cilantro', 'veg_hara_dhaniya'],
+    ['amrud', 'fruit_guava'],
+    ['amrood', 'fruit_guava'],
+    ['अमरूद', 'fruit_guava'],
+    ['amla', 'fruit_amla'],
+    ['amala', 'fruit_amla'],
+    ['आंवला', 'fruit_amla'],
+    ['blueberry', 'fruit_blueberry'],
+    ['blue berry', 'fruit_blueberry'],
+    ['bluberry', 'fruit_blueberry'],
+    ['नीलबदरी', 'fruit_blueberry'],
+    ['peanutbutter', 'pkg_peanut_butter'],
+    ['peenut butter', 'pkg_peanut_butter'],
+    ['pomegrante', 'fruit_pomegranate'],
+    ['spinch', 'veg_palak'],
+    ['brocoli', 'veg_broccoli'],
+    ['avacado', 'fruit_avocado'],
+    ['bananna', 'fruit_banana'],
+    ['sambhar', 'state_south_sambar'],
+  ];
+
+  for (const [query, expectedId] of cases) {
+    const matches = filterEncyclopediaFoods(FOOD_ENCYCLOPEDIA_ITEMS, {
+      query,
+      letter: 'All',
+      category: 'All 8 Categories',
+      region: 'All',
+    });
+    assert.ok(
+      matches.length >= 1 && matches[0].id === expectedId,
+      `Query "${query}" expected top result "${expectedId}", got ${matches[0]?.id ?? 'NONE'}`,
+    );
+  }
+
+  // Truly unlisted foods return 0 so automatic 600ms live AI lookup triggers cleanly
+  for (const unknown of ['rambutan', 'kombucha', 'persimmon']) {
+    const matches = filterEncyclopediaFoods(FOOD_ENCYCLOPEDIA_ITEMS, {
+      query: unknown,
+      letter: 'All',
+      category: 'All 8 Categories',
+      region: 'All',
+    });
+    assert.equal(matches.length, 0, `Expected 0 local matches for unlisted food "${unknown}"`);
+  }
+});
+
+test('Chilli search bug fix and complete Atta, Dal, Dry Fruits, Dry Veg & Indian Masale database', () => {
+  // Searching "Chilli", "hari mirch", "lal mirch", "mirchi" MUST match Chilli items first and NEVER Sugar
+  for (const chilliQuery of ['Chilli', 'chilli', 'hari mirch', 'lal mirch', 'mirchi']) {
+    const matches = filterEncyclopediaFoods(FOOD_ENCYCLOPEDIA_ITEMS, {
+      query: chilliQuery,
+      letter: 'All',
+      category: 'All 8 Categories',
+      region: 'All',
+    });
+    assert.ok(matches.length >= 1, `Query "${chilliQuery}" should return chilli results`);
+    assert.ok(
+      matches[0].id === 'veg_green_chilli' || matches[0].id === 'spice_red_chilli',
+      `Query "${chilliQuery}" expected chilli top match, got ${matches[0].id}`,
+    );
+    assert.equal(
+      matches.some((m) => m.id === 'pkg_sugar'),
+      false,
+      `Query "${chilliQuery}" must NOT return Refined White Sugar`,
+    );
+  }
+
+  // Every required grocery staple should resolve cleanly
+  const requiredGroceryQueries = [
+    'Besan',
+    'Sattu',
+    'Suji',
+    'Daliya',
+    'Soya Chunks',
+    'Soya Granules',
+    'Horse Gram',
+    'Munakka',
+    'Chironji',
+    'Kasuri Methi',
+    'Ker Sangri',
+    'Mangodi',
+    'Turmeric',
+    'Jeera',
+    'Hing',
+    'Ajwain',
+    'Amchur',
+    'Sendha Namak',
+    'Aloo',
+  ];
+
+  for (const q of requiredGroceryQueries) {
+    const matches = filterEncyclopediaFoods(FOOD_ENCYCLOPEDIA_ITEMS, {
+      query: q,
+      letter: 'All',
+      category: 'All 8 Categories',
+      region: 'All',
+    });
+    assert.ok(matches.length >= 1, `Missing grocery/spice item for query: ${q}`);
+  }
+});
+
+

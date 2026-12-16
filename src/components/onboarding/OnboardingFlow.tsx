@@ -57,7 +57,7 @@ import {
   kgToLbs,
   lbsToKg,
 } from '../../utils/nutritionEngine';
-import { BrandLogo, NutriScanSvgMark } from '../BrandLogo';
+import { BrandLogo, HealthNutriSvgMark } from '../BrandLogo';
 import { WheelPicker } from '../WheelPicker';
 import { OptionCard } from './OptionCard';
 
@@ -180,14 +180,14 @@ export function OnboardingFlow({
               {!thaliImgError ? (
                 <img
                   src="/src/assets/images/indian_thali_hero_1797136124504.jpg"
-                  alt="Balanced Indian home-style thali analyzed by NutriScan AI"
+                  alt="Balanced Indian home-style thali analyzed by HealthNutri AI"
                   referrerPolicy="no-referrer"
                   onError={() => setThaliImgError(true)}
                   className="w-full h-full object-cover"
                 />
               ) : (
                 <div className="flex flex-col items-center gap-2 text-[#5F5E62]">
-                  <NutriScanSvgMark className="w-14 h-14" />
+                  <HealthNutriSvgMark className="w-14 h-14" />
                   <span className="text-xs font-medium">Home-Style Indian Thali</span>
                 </div>
               )}
@@ -400,7 +400,7 @@ export function OnboardingFlow({
                 Where did you hear about us?
               </h1>
               <p className="text-[15px] text-[#5F5E62]">
-                Let us know how you discovered NutriScan AI.
+                Let us know how you discovered HealthNutri AI.
               </p>
             </div>
             <div className="space-y-2.5" role="radiogroup" aria-label="Discovery source">
@@ -558,7 +558,7 @@ export function OnboardingFlow({
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <Leaf className="w-6 h-6 text-[#10B981]" />
+                  <HealthNutriSvgMark className="w-9 h-9" />
                 )}
               </div>
               <p className="text-[13px] leading-snug text-[#5F5E62]">
@@ -773,7 +773,7 @@ export function OnboardingFlow({
                   {
                     id: 'not_currently',
                     title: 'Not currently',
-                    desc: 'Let NutriScan AI guide your everyday Indian nutrition.',
+                    desc: 'Let HealthNutri AI guide your everyday Indian nutrition.',
                     icon: <BriefcaseMedical className="w-5 h-5" />,
                   },
                 ] as Array<{

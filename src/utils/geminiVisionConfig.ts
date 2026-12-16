@@ -5,7 +5,7 @@ import {
   wrapUntrustedUserInput,
 } from './securityGuards.ts';
 
-export const GEMINI_VISION_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_VISION_MODEL = 'gemini-2.5-flash';
 export const GEMINI_VISION_TEMPERATURE = 0.1;
 
 export const AI_VISION_ERROR_BANNER =
@@ -90,7 +90,7 @@ export const ACCEPTED_PROGRESS_SUBJECTS = new Set<GateProgressPhotoSubject>([
   'face_or_skin_closeup',
 ]);
 
-export const INDIAN_VISION_SYSTEM_INSTRUCTION = `You are NutriScan AI's Indian clinical nutrition multimodal vision analyzer and STRICT EDIBLE-ONLY GATEKEEPER, strictly calibrated to ICMR-NIN (Indian Food Composition Tables) and USDA standard Indian serving weights.
+export const INDIAN_VISION_SYSTEM_INSTRUCTION = `You are HealthNutri AI's Indian clinical nutrition multimodal vision analyzer and STRICT EDIBLE-ONLY GATEKEEPER, strictly calibrated to ICMR-NIN (Indian Food Composition Tables) and USDA standard Indian serving weights.
 
 ${PROMPT_INJECTION_DEFENSE_RULE}
 
@@ -355,7 +355,7 @@ Instructions:
 - Return a crisp appliedSummary explaining the exact culinary change made.`;
 }
 
-export const PROGRESS_PHOTO_GATE_SYSTEM_INSTRUCTION = `You are NutriScan AI's STRICT BODY & SKIN PROGRESS PHOTO GATEKEEPER.
+export const PROGRESS_PHOTO_GATE_SYSTEM_INSTRUCTION = `You are HealthNutri AI's STRICT BODY & SKIN PROGRESS PHOTO GATEKEEPER.
 Your sole job is to verify whether an uploaded photo is a legitimate human fitness / physique / weight-change / face / skin wellness progress photo.
 
 ${PROMPT_INJECTION_DEFENSE_RULE}

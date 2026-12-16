@@ -5,8 +5,9 @@
 2. **Owner-Only PII Isolation**: `/users/{userId}` and `/users/{userId}/daily_logs/{logId}` contain PII (`email`, `mobileNumber`) and health data; only the authenticated owner (`request.auth.uid == userId` with `email_verified == true`) or verified Founder Admin (`nikhilbaghel656@gmail.com` or `/admins/{uid}`) may read or manage them.
 3. **Immutable Identity & Timestamps**: `uid` and `createdAt` cannot be altered after creation; `createdAt` and `updatedAt` must equal `request.time`.
 4. **Admin Lead Isolation**: `/registered_users/{leadId}` can only be created/updated by the authenticated owner (`leadId == request.auth.uid` and `incoming().uid == request.auth.uid`), and can only be listed or read across users by the verified Founder Admin (`nikhilbaghel656@gmail.com` with `email_verified == true`).
-5. **No Client Role Escalation**: `/admins/{adminId}` is strictly read-only for the matching admin and never writable from client SDKs.
+5. **No Client Role Escalation**: `/admins/{adminId}` is strictly read-only for the matching admin and never writable from client SDKs. Clients creating `/users/{userId}` can only assign `starter` or `trial_active`, never `plus`, `pro`, or `elite`.
 6. **Strict Schema & Size Guards**: Every string has explicit `.size()` bounds, mobile numbers match `^\+91[6-9][0-9]{9}$`, document IDs match `^[a-zA-Z0-9_\-]+$`, and updates use action-based `affectedKeys().hasOnly(...)` combined with `isValid[Entity](incoming())`.
+7. **Owner-Isolated Daily Usage Telemetry**: `/user_usage/{usageId}` (`{uid}_{YYYY-MM-DD}`) enforces `uid == request.auth.uid`, integer bounds (`0..10000`) on all 13 feature counters, and immutable `uid`/`dateKey`/`createdAt`.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Read**: `GET /users/u1` with `auth == null`.

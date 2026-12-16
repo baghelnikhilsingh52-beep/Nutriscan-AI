@@ -95,7 +95,18 @@ export async function lookupLiveEncyclopediaFood(
     );
   }
 
-  const savedItem: FoodEncyclopediaItem = { ...data.item, isLiveFetched: true };
+  const normalizedQuery = query.trim().toLowerCase();
+  const existingAliases = Array.isArray(data.item.searchAliases) ? data.item.searchAliases : [];
+  const mergedAliases =
+    normalizedQuery && !existingAliases.some((alias) => alias.toLowerCase() === normalizedQuery)
+      ? [...existingAliases, normalizedQuery]
+      : existingAliases;
+
+  const savedItem: FoodEncyclopediaItem = {
+    ...data.item,
+    searchAliases: mergedAliases,
+    isLiveFetched: true,
+  };
   saveLocalCachedEncyclopediaFood(savedItem);
   // Fire-and-forget Firestore shared cache persistence (non-blocking)
   void saveEncyclopediaFoodToFirestore(savedItem);

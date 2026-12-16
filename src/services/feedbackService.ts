@@ -87,7 +87,7 @@ export async function submitUserFeedback(input: {
     rating: input.rating,
     topics: input.topics.slice(0, 5),
     message: sanitizePlainText(input.message, MAX_AI_PROMPT_CHARS),
-    userName: sanitizePlainText(input.account.fullName, 120) || 'NutriScan Member',
+    userName: sanitizePlainText(input.account.fullName, 120) || 'HealthNutri Member',
     userEmail: input.account.email.trim().toLowerCase().slice(0, 180),
     userMobile: input.account.mobileNumber.trim().slice(0, 20),
     activePlan,

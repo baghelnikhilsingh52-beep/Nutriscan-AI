@@ -29,9 +29,9 @@ function makeTestAccount(): UserAccount {
   };
 }
 
-test('getPdfReportFileName formats exact NutriScan_Food_Report_YYYY-MM-DD.pdf', () => {
+test('getPdfReportFileName formats exact HealthNutri_Food_Report_YYYY-MM-DD.pdf', () => {
   const name = getPdfReportFileName(new Date(2026, 11, 13));
-  assert.equal(name, 'NutriScan_Food_Report_2026-12-13.pdf');
+  assert.equal(name, 'HealthNutri_Food_Report_2026-12-13.pdf');
 });
 
 test('buildPdfReportDataset aggregates meal logs, micronutrients, and optional 7-day planner rows', () => {
@@ -92,7 +92,7 @@ test('buildPdfReportDataset aggregates meal logs, micronutrients, and optional 7
     referenceDate: refDate,
   });
 
-  assert.equal(withPlan.fileName, 'NutriScan_Food_Report_2026-12-13.pdf');
+  assert.equal(withPlan.fileName, 'HealthNutri_Food_Report_2026-12-13.pdf');
   assert.equal(withPlan.totalMealsLogged, 1);
   assert.equal(withPlan.averages.calories, 549);
   assert.equal(withPlan.averages.calciumMg, 183);

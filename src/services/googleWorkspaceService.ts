@@ -192,12 +192,12 @@ export async function syncMealSlotsToGoogleCalendar(input: {
     const endIso = buildIsoOffsetForDateTime(input.dateKey, slot.time24, 30);
 
     const eventBody = {
-      summary: `NutriScan AI · ${slot.slotLabel}: ${slot.dishName}`,
+      summary: `HealthNutri AI · ${slot.slotLabel}: ${slot.dishName}`,
       description: [
         `Scheduled meal for ${input.userName}`,
         `Portion: ${slot.portionNote}`,
         `Estimated Nutrition: ${slot.calories} kcal · Protein ${slot.protein}g · Carbs ${slot.carbs}g · Fats ${slot.fats}g`,
-        'NutriScan AI daily wellness schedule (not medical advice).',
+        'HealthNutri AI daily wellness schedule (not medical advice).',
       ].join('\n'),
       start: { dateTime: startIso, timeZone },
       end: { dateTime: endIso, timeZone },

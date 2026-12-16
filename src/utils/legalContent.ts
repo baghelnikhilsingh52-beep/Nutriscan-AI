@@ -30,16 +30,18 @@ export interface LegalDocumentBundle {
   >;
 }
 
-const BASIC_PLAN = PLAN_CATALOG.basic;
+const STARTER_PLAN = PLAN_CATALOG.starter;
+const PLUS_PLAN = PLAN_CATALOG.plus;
 const PRO_PLAN = PLAN_CATALOG.pro;
+const ELITE_PLAN = PLAN_CATALOG.elite;
 
 export const LEGAL_EFFECTIVE_DATE = 'December 2026';
 export const LEGAL_SUPPORT_EMAIL = ADMIN_EMAIL;
 
-const BASIC_MONTHLY = formatInr(BASIC_PLAN.monthlyPriceInr); // ₹300
-const BASIC_YEARLY = formatInr(BASIC_PLAN.yearlyPriceInr); // ₹3,000
-const PRO_MONTHLY = formatInr(PRO_PLAN.monthlyPriceInr); // ₹500
-const PRO_YEARLY = formatInr(PRO_PLAN.yearlyPriceInr); // ₹4,500
+const STARTER_PRICE = formatInr(STARTER_PLAN.priceInr); // ₹300
+const PLUS_PRICE = formatInr(PLUS_PLAN.priceInr); // ₹500
+const PRO_PRICE = formatInr(PRO_PLAN.priceInr); // ₹3,000
+const ELITE_PRICE = formatInr(ELITE_PLAN.priceInr); // ₹4,500
 
 export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
   EN: {
@@ -55,19 +57,19 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
     calloutBadge: 'IMPORTANT MEDICAL & NO-CURE NOTICE',
     calloutTitle: 'Not for Medicines, Diagnosis, or Curing Disease',
     calloutBody:
-      'NutriScan AI is strictly a daily nutrition and wellness awareness companion. This app is NOT built for medicines, medical advice, diagnosis, or curing/treating any disease or medical condition. Always consult a qualified doctor or healthcare professional for medical advice, prescriptions, or disease management.',
+      'HealthNutri AI is strictly a daily nutrition and wellness awareness companion. This app is NOT built for medicines, medical advice, diagnosis, or curing/treating any disease or medical condition. Always consult a qualified doctor or healthcare professional for medical advice, prescriptions, or disease management.',
     tabs: {
       disclaimer: {
         title: 'Medical & Wellness Disclaimer',
         intro:
-          'Please read this disclaimer carefully before using NutriScan AI for your everyday meal tracking and fitness goals.',
+          'Please read this disclaimer carefully before using HealthNutri AI for your everyday meal tracking and fitness goals.',
         sections: [
           {
             id: 'core-purpose',
             badge: 'Daily Food & Routine Guidance',
             heading: '1. Core App Purpose',
             paragraphs: [
-              'NutriScan AI is designed to help you improve your daily eating habits and maintain a healthy lifestyle using everyday home-cooked meals, fresh vegetables, fruits, and dry fruits.',
+              'HealthNutri AI is designed to help you improve your daily eating habits and maintain a healthy lifestyle using everyday home-cooked meals, fresh vegetables, fruits, and dry fruits.',
               'Our tools help you understand how much Protein, Fats, Carbohydrates, Fiber, and Micronutrients your daily meals provide so you can build balanced routines over time.',
             ],
           },
@@ -77,7 +79,7 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             heading: '2. No Medical Advice, Prescriptions, or Treatment',
             paragraphs: [
               'All food health scores, calorie targets, macro breakdowns, AI Coach suggestions, meal plans, and PDF nutrition summaries are provided strictly for general wellness awareness and educational tracking.',
-              'Nothing inside NutriScan AI should be treated as a prescription, clinical diet chart for medical illnesses, emergency guidance, or substitute for consulting a licensed physician or registered clinical dietitian.',
+              'Nothing inside HealthNutri AI should be treated as a prescription, clinical diet chart for medical illnesses, emergency guidance, or substitute for consulting a licensed physician or registered clinical dietitian.',
             ],
             bullets: [
               'Do not start, stop, or alter any prescribed medication based on app data.',
@@ -90,7 +92,7 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             badge: 'ICMR-NIN & USDA Standards',
             heading: '3. AI Estimation & ICMR-NIN Calibration Notice',
             paragraphs: [
-              'Calorie, macronutrient, and micronutrient values shown by NutriScan AI are AI-powered nutritional estimates calibrated to ICMR-NIN (Indian Council of Medical Research – National Institute of Nutrition) and USDA reference standards.',
+              'Calorie, macronutrient, and micronutrient values shown by HealthNutri AI are AI-powered nutritional estimates calibrated to ICMR-NIN (Indian Council of Medical Research – National Institute of Nutrition) and USDA reference standards.',
               'Actual nutritional values may vary depending on home recipes, cooking methods, oil or ghee quantity, regional ingredients, brand formulations, and exact serving sizes.',
             ],
           },
@@ -99,15 +101,15 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
       terms: {
         title: 'Terms & Conditions',
         intro:
-          'By creating an account, starting a free trial, or subscribing to NutriScan AI, you agree to these clear and user-friendly terms.',
+          'By creating an account, starting a free trial, or subscribing to HealthNutri AI, you agree to these clear and user-friendly terms.',
         sections: [
           {
             id: 'terms-purpose',
             badge: 'Wellness Companion',
             heading: '1. Core App Purpose & Healthy Food Guidance',
             paragraphs: [
-              'NutriScan AI helps users improve their daily eating habits and maintain a healthy lifestyle using everyday home-cooked meals, fresh vegetables, fruits, and dry fruits, while helping them understand how much Protein, Fats, Carbohydrates, Fiber, and Micronutrients their food provides.',
-              'NutriScan AI is not a healthcare provider and does not offer medical diagnosis, medicines, or cures for any disease.',
+              'HealthNutri AI helps users improve their daily eating habits and maintain a healthy lifestyle using everyday home-cooked meals, fresh vegetables, fruits, and dry fruits, while helping them understand how much Protein, Fats, Carbohydrates, Fiber, and Micronutrients their food provides.',
+              'HealthNutri AI is not a healthcare provider and does not offer medical diagnosis, medicines, or cures for any disease.',
             ],
           },
           {
@@ -124,8 +126,8 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             badge: 'Cashfree Payments',
             heading: '3. Subscription, Free Trial, Cancellation & Refund Terms',
             paragraphs: [
-              'New accounts receive one (1) 7-day free trial per account to experience NutriScan AI before choosing a paid subscription.',
-              `Paid plans are available as Basic (${BASIC_MONTHLY}/month or ${BASIC_YEARLY}/year) and Pro (${PRO_MONTHLY}/month or ${PRO_YEARLY}/year), processed securely in INR via Cashfree Payments (UPI, Cards, and supported Indian payment methods).`,
+              'New accounts start on Starter access or an eligible 4-day Elite free trial promotion with clear daily allowances before upgrading.',
+              `Paid plans are available as Starter (${STARTER_PRICE}/month), Plus (${PLUS_PRICE}/month), Pro (${PRO_PRICE}/year), and Elite (${ELITE_PRICE}/year), processed securely in INR via Cashfree Payments (UPI, Cards, and supported Indian payment methods).`,
             ],
             bullets: [
               'Auto-Renewal: Paid subscriptions automatically renew at the end of each monthly (30-day) or yearly (365-day) billing cycle unless cancelled beforehand.',
@@ -138,7 +140,7 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             badge: 'Safe Community',
             heading: '4. Age Eligibility & Acceptable Use',
             paragraphs: [
-              'NutriScan AI is intended for individuals aged 18+ (or minors using the app under active parental or guardian guidance).',
+              'HealthNutri AI is intended for individuals aged 18+ (or minors using the app under active parental or guardian guidance).',
               'To keep our AI Food Scanner and Community Groups helpful and respectful, you agree to follow our acceptable use rules:',
             ],
             bullets: [
@@ -147,12 +149,21 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
               'Do not attempt to manipulate pricing, bypass trial limits, reverse-engineer APIs, or misuse community spaces.',
             ],
           },
+          {
+            id: 'terms-google-maps',
+            badge: 'Google Maps Platform',
+            heading: '5. Maps & Location Features (Google Maps Terms)',
+            paragraphs: [
+              'HealthNutri AI integrates interactive Google Maps Platform features to help you locate nearby grocery stores, sabzi mandis, dairy booths, and Registered Dietitians.',
+              'Your use of Google Maps features inside this app is subject to the Google Maps/Google Earth Additional Terms of Service (https://maps.google.com/help/terms_maps/) and the Google Privacy Policy (https://policies.google.com/privacy).',
+            ],
+          },
         ],
       },
       privacy: {
         title: 'Privacy Policy',
         intro:
-          'Your nutrition journey is personal. This Privacy Policy explains how NutriScan AI protects your data in alignment with India’s Digital Personal Data Protection (DPDP) Act.',
+          'Your nutrition journey is personal. This Privacy Policy explains how HealthNutri AI protects your data in alignment with India’s Digital Personal Data Protection (DPDP) Act.',
         sections: [
           {
             id: 'privacy-collection',
@@ -173,7 +184,7 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             ],
             bullets: [
               'Progress photos stay scoped strictly to your private account and local device storage.',
-              'Payments are handled securely via Cashfree Payments; NutriScan AI never stores your full card number, CVV, or UPI PIN.',
+              'Payments are handled securely via Cashfree Payments; HealthNutri AI never stores your full card number, CVV, or UPI PIN.',
             ],
           },
           {
@@ -191,6 +202,7 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             heading: '4. Contact & Data Protection Requests',
             paragraphs: [
               `For privacy questions, data correction requests, or account support under India’s DPDP Act, email our support & grievance desk at ${LEGAL_SUPPORT_EMAIL}.`,
+              'Optional GPS location access for the Healthy Stores & Dietitian Map is requested only when you explicitly tap "GPS" and can be revoked anytime via your browser settings.',
             ],
           },
         ],
@@ -210,19 +222,19 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
     calloutBadge: 'महत्वपूर्ण मेडिकल एवं स्वास्थ्य सूचना',
     calloutTitle: 'दवाइयों, जांच या किसी बीमारी के इलाज के लिए नहीं',
     calloutBody:
-      'NutriScan AI केवल दैनिक पोषण और स्वस्थ जीवनशैली की जागरूकता (wellness awareness) के लिए बनाया गया है। यह ऐप दवाइयों, मेडिकल सलाह, बीमारी की जांच (diagnosis) या किसी भी रोग के इलाज/उपचार (cure/treatment) के लिए नहीं बना है। किसी भी मेडिकल सलाह, दवा या बीमारी के उपचार के लिए हमेशा योग्य डॉक्टर या स्वास्थ्य विशेषज्ञ से परामर्श लें।',
+      'HealthNutri AI केवल दैनिक पोषण और स्वस्थ जीवनशैली की जागरूकता (wellness awareness) के लिए बनाया गया है। यह ऐप दवाइयों, मेडिकल सलाह, बीमारी की जांच (diagnosis) या किसी भी रोग के इलाज/उपचार (cure/treatment) के लिए नहीं बना है। किसी भी मेडिकल सलाह, दवा या बीमारी के उपचार के लिए हमेशा योग्य डॉक्टर या स्वास्थ्य विशेषज्ञ से परामर्श लें।',
     tabs: {
       disclaimer: {
         title: 'मेडिकल एवं वेलनेस अस्वीकरण',
         intro:
-          'NutriScan AI का उपयोग करने से पहले कृपया यह स्वास्थ्य अस्वीकरण ध्यानपूर्वक पढ़ें।',
+          'HealthNutri AI का उपयोग करने से पहले कृपया यह स्वास्थ्य अस्वीकरण ध्यानपूर्वक पढ़ें।',
         sections: [
           {
             id: 'core-purpose-hi',
             badge: 'दैनिक स्वस्थ भोजन और दिनचर्या',
             heading: '1. ऐप का मुख्य उद्देश्य',
             paragraphs: [
-              'NutriScan AI आपको रोज़मर्रा के घर के बने भोजन, ताज़ी सब्ज़ियों, फलों और ड्राई फ्रूट्स के माध्यम से अपनी खाने की आदतों को बेहतर बनाने और स्वस्थ जीवनशैली अपनाने में मदद करने के लिए डिज़ाइन किया गया है।',
+              'HealthNutri AI आपको रोज़मर्रा के घर के बने भोजन, ताज़ी सब्ज़ियों, फलों और ड्राई फ्रूट्स के माध्यम से अपनी खाने की आदतों को बेहतर बनाने और स्वस्थ जीवनशैली अपनाने में मदद करने के लिए डिज़ाइन किया गया है।',
               'यह आपको यह समझने में मदद करता है कि आपके भोजन से कितना प्रोटीन (Protein), फैट्स (Fats), कार्बोहाइड्रेट्स (Carbs), फाइबर (Fiber) और माइक्रोन्यूट्रिएंट्स मिल रहे हैं।',
             ],
           },
@@ -254,14 +266,14 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
       terms: {
         title: 'नियम एवं शर्तें (Terms & Conditions)',
         intro:
-          'खाता बनाने, फ्री ट्रायल शुरू करने या सब्सक्रिप्शन लेने पर आप NutriScan AI के निम्नलिखित सरल नियमों से सहमत होते हैं।',
+          'खाता बनाने, फ्री ट्रायल शुरू करने या सब्सक्रिप्शन लेने पर आप HealthNutri AI के निम्नलिखित सरल नियमों से सहमत होते हैं।',
         sections: [
           {
             id: 'terms-purpose-hi',
             badge: 'दैनिक पोषण साथी',
             heading: '1. ऐप का उद्देश्य और स्वस्थ आहार मार्गदर्शन',
             paragraphs: [
-              'NutriScan AI उपयोगकर्ताओं को घर के खाने, ताज़ी सब्ज़ियों, फलों और ड्राई फ्रूट्स के ज़रिए अपनी दैनिक खाने की आदतें सुधारने और प्रोटीन, फैट्स, कार्ब्स, फाइबर व माइक्रोन्यूट्रिएंट्स को समझने में मदद करता है।',
+              'HealthNutri AI उपयोगकर्ताओं को घर के खाने, ताज़ी सब्ज़ियों, फलों और ड्राई फ्रूट्स के ज़रिए अपनी दैनिक खाने की आदतें सुधारने और प्रोटीन, फैट्स, कार्ब्स, फाइबर व माइक्रोन्यूट्रिएंट्स को समझने में मदद करता है।',
               'यह ऐप किसी भी बीमारी का इलाज या मेडिकल डायग्नोसिस प्रदान नहीं करता है।',
             ],
           },
@@ -279,8 +291,8 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             badge: 'Cashfree Payments',
             heading: '3. सब्सक्रिप्शन, फ्री ट्रायल, कैंसिलेशन एवं रिफंड नियम',
             paragraphs: [
-              'नए उपयोगकर्ताओं को प्रति अकाउंट एक (1) बार 7-दिन का फ्री ट्रायल मिलता है।',
-              `पेड प्लान Basic (${BASIC_MONTHLY}/माह या ${BASIC_YEARLY}/वर्ष) और Pro (${PRO_MONTHLY}/माह या ${PRO_YEARLY}/वर्ष) में उपलब्ध हैं, जिनका सुरक्षित भुगतान Cashfree Payments (UPI, कार्ड आदि) के माध्यम से INR में प्रोसेस होता है।`,
+              'नए उपयोगकर्ता Starter प्लान के साथ शुरुआत कर सकते हैं या अपनी आवश्यकता अनुसार उच्च प्लान चुन सकते हैं।',
+              `पेड प्लान Starter (${STARTER_PRICE}/माह), Plus (${PLUS_PRICE}/माह), Pro (${PRO_PRICE}/वर्ष) और Elite (${ELITE_PRICE}/वर्ष) में उपलब्ध हैं, जिनका सुरक्षित भुगतान Cashfree Payments (UPI, कार्ड आदि) के माध्यम से INR में प्रोसेस होता है।`,
             ],
             bullets: [
               'ऑटो-रिन्यूअल: यदि आप पहले रद्द नहीं करते हैं, तो हर बिलिंग चक्र (30 दिन या 365 दिन) के अंत में प्लान अपने-आप रिन्यू होता है।',
@@ -295,6 +307,15 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             paragraphs: [
               'यह सेवा 18+ वर्ष के व्यक्तियों (या माता-पिता/अभिभावक के मार्गदर्शन में नाबालिगों) के लिए है।',
               'कृपया केवल खाने-पीने की चीज़ों, फलों, सब्ज़ियों या ड्राई फ्रूट्स की फोटो स्कैन करें। नॉन-फूड स्पैम, आपत्तिजनक सामग्री या किसी अन्य व्यक्ति की बिना अनुमति फोटो अपलोड करना सख्त मना है।',
+            ],
+          },
+          {
+            id: 'terms-google-maps-hi',
+            badge: 'Google Maps Platform',
+            heading: '5. नज़दीकी स्टोर और डाइटीशियन मैप (Google Maps नियम)',
+            paragraphs: [
+              'HealthNutri AI आपको नज़दीकी किराना, सब्ज़ी मंडी, डेयरी बूथ और डाइटीशियन खोजने के लिए Google Maps Platform सुविधाएँ प्रदान करता है।',
+              'मैप सुविधाओं का उपयोग Google Maps Additional Terms of Service (https://maps.google.com/help/terms_maps/) और Google Privacy Policy (https://policies.google.com/privacy) के अधीन है। GPS लोकेशन केवल आपकी स्पष्ट अनुमति ("GPS" बटन दबाने) पर ही उपयोग की जाती है।',
             ],
           },
         ],
@@ -319,7 +340,7 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             heading: '2. भोजन और प्रोग्रेस फोटो की गोपनीयता',
             paragraphs: [
               'आपके द्वारा अपलोड की गई भोजन की फोटो, बॉडी/स्किन प्रोग्रेस फोटो, मील लॉग और शारीरिक माप पूरी तरह निजी रहते हैं और इन्हें कभी भी किसी थर्ड-पार्टी को बेचा या साझा नहीं किया जाता।',
-              'भुगतान Cashfree Payments द्वारा सुरक्षित रूप से प्रोसेस किए जाते हैं; NutriScan AI आपका पूरा कार्ड नंबर, CVV या UPI PIN कभी सेव नहीं करता।',
+              'भुगतान Cashfree Payments द्वारा सुरक्षित रूप से प्रोसेस किए जाते हैं; HealthNutri AI आपका पूरा कार्ड नंबर, CVV या UPI PIN कभी सेव नहीं करता।',
             ],
           },
           {
@@ -328,7 +349,7 @@ export const LEGAL_DOCUMENTS: Record<LegalLanguage, LegalDocumentBundle> = {
             heading: '3. खाता और डेटा स्थायी रूप से हटाना',
             paragraphs: [
               'आप Profile टैब से कभी भी अपनी PDF न्यूट्रिशन रिपोर्ट डाउनलोड कर सकते हैं या Profile → Account Actions में "Delete Account & Data" (Delete Account) का उपयोग करके अपना पूरा खाता, मील लॉग, वज़न रिकॉर्ड और प्रोग्रेस फोटो स्थायी रूप से हटा सकते हैं।',
-              `गोपनीयता या डेटा सहायता के लिए हमें ${LEGAL_SUPPORT_EMAIL} पर ईमेल करें।`,
+              `गोपनीयता या डेटा सहायता के लिए हमें ${LEGAL_SUPPORT_EMAIL} पर ईमेल करें। मैप के लिए GPS अनुमति कभी भी ब्राउज़र सेटिंग्स से बंद की जा सकती है।`,
             ],
           },
         ],

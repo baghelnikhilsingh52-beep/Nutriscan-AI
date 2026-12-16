@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
   Bookmark,
   Check,
   Compass,
+  Crown,
   ExternalLink,
   Heart,
   Lock,
@@ -15,7 +16,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type { UserAccount } from '../../types/nutriscan';
+import type { PlanTier, UserAccount, UserUsageRecord } from '../../types/nutriscan';
+import { getCounterRemaining } from '../../utils/usageLimitsEngine';
 import {
   buildLiveSearchLinks,
   DEFAULT_COMMUNITY_GROUPS,
@@ -33,9 +35,14 @@ import {
   type ExploreChannel,
 } from '../../utils/communityChannels';
 import { sanitizePlainText } from '../../utils/securityGuards';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
 
 interface GroupsViewProps {
   account: UserAccount;
+  dailyUsage: UserUsageRecord;
+  effectiveTier: PlanTier;
+  onOpenPricing: () => void;
+  onGroupsCountChanged: (count: number) => void;
 }
 
 const GROUPS_STORAGE_KEY = 'nutriscan_community_groups_v1';
@@ -73,7 +80,14 @@ const PLATFORM_STYLES: Record<
   Google: { badgeBg: '#EFF6FF', badgeText: '#2563EB', label: 'Google' },
 };
 
-export function GroupsView({ account }: GroupsViewProps) {
+export function GroupsView({
+  account,
+  dailyUsage,
+  effectiveTier,
+  onOpenPricing,
+  onGroupsCountChanged,
+}: GroupsViewProps) {
+  const { showUpgradePrompt } = useUsageQuota();
   const [section, setSection] = useState<'communities' | 'explore'>('communities');
 
   // In-App Communities state
@@ -83,6 +97,7 @@ export function GroupsView({ account }: GroupsViewProps) {
   const [joinedIds, setJoinedIds] = useState<string[]>(() =>
     readStorage<string[]>(`${JOINED_GROUPS_KEY}_${account.id}`, ['grp_indian_home_diet']),
   );
+  const [groupLimitNotice, setGroupLimitNotice] = useState<string | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [newPostText, setNewPostText] = useState('');
   const [newPostTag, setNewPostTag] = useState('');
@@ -115,6 +130,22 @@ export function GroupsView({ account }: GroupsViewProps) {
   const [chUrl, setChUrl] = useState('');
   const [chDesc, setChDesc] = useState('');
   const [chError, setChError] = useState('');
+
+  const groupQuota = useMemo(
+    () =>
+      getCounterRemaining(
+        { ...dailyUsage, groupsJoinedCount: joinedIds.length },
+        effectiveTier,
+        'groupsJoinedCount',
+      ),
+    [dailyUsage, effectiveTier, joinedIds.length],
+  );
+
+  useEffect(() => {
+    if (dailyUsage.groupsJoinedCount !== joinedIds.length) {
+      onGroupsCountChanged(joinedIds.length);
+    }
+  }, [dailyUsage.groupsJoinedCount, joinedIds.length, onGroupsCountChanged]);
 
   const joinedSet = useMemo(() => new Set(joinedIds), [joinedIds]);
   const savedSet = useMemo(() => new Set(savedChannelIds), [savedChannelIds]);
@@ -153,11 +184,19 @@ export function GroupsView({ account }: GroupsViewProps) {
 
   const toggleJoinGroup = (groupId: string) => {
     const isJoined = joinedSet.has(groupId);
+    if (!isJoined && !groupQuota.isUnlimited && joinedIds.length >= groupQuota.limit) {
+      const reason = `Group limit (${groupQuota.limit}) reached on your current plan. Upgrade to Plus, Pro, or Elite to join more communities.`;
+      setGroupLimitNotice(reason);
+      showUpgradePrompt('Groups Limit Reached', reason);
+      return;
+    }
+    setGroupLimitNotice(null);
     const nextJoined = isJoined
       ? joinedIds.filter((id) => id !== groupId)
       : [...joinedIds, groupId];
     setJoinedIds(nextJoined);
     writeStorage(`${JOINED_GROUPS_KEY}_${account.id}`, nextJoined);
+    onGroupsCountChanged(nextJoined.length);
 
     persistGroups(
       groups.map((g) =>
@@ -170,6 +209,13 @@ export function GroupsView({ account }: GroupsViewProps) {
 
   const handleCreateGroup = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!groupQuota.isUnlimited && joinedIds.length >= groupQuota.limit) {
+      const reason = `Group limit (${groupQuota.limit}) reached on your current plan. Upgrade to Plus, Pro, or Elite to create & join more groups.`;
+      setCreateGroupOpen(false);
+      setGroupLimitNotice(reason);
+      showUpgradePrompt('Groups Limit Reached', reason);
+      return;
+    }
     const cleanName = sanitizePlainText(grpName, 60);
     if (cleanName.length < 3) return;
     const cleanGoal = sanitizePlainText(grpGoal, 60) || 'Consistent Indian Nutrition';
@@ -203,6 +249,8 @@ export function GroupsView({ account }: GroupsViewProps) {
     const nextJoined = [newGroup.id, ...joinedIds];
     setJoinedIds(nextJoined);
     writeStorage(`${JOINED_GROUPS_KEY}_${account.id}`, nextJoined);
+    onGroupsCountChanged(nextJoined.length);
+    setGroupLimitNotice(null);
 
     setGrpName('');
     setGrpGoal('');
@@ -538,18 +586,53 @@ export function GroupsView({ account }: GroupsViewProps) {
       {section === 'communities' && (
         <div className="space-y-3.5">
           <div className="flex items-center justify-between gap-2 pt-1">
-            <h2 className="font-display text-[20px] font-bold text-[#111111]">
-              Discover Groups
-            </h2>
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="font-display text-[20px] font-bold text-[#111111]">
+                Discover Groups
+              </h2>
+              <span
+                data-testid="groups-quota-pill"
+                className="px-2.5 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[11px] font-semibold text-[#374151] tabular-nums shrink-0"
+              >
+                {groupQuota.isUnlimited
+                  ? 'Unlimited'
+                  : `${joinedIds.length}/${groupQuota.limit} joined`}
+              </span>
+            </div>
             <button
               type="button"
-              onClick={() => setCreateGroupOpen(true)}
-              className="text-[13.5px] font-semibold text-[#52525B] hover:text-[#111111] inline-flex items-center gap-1"
+              onClick={() => {
+                if (!groupQuota.isUnlimited && joinedIds.length >= groupQuota.limit) {
+                  const reason = `Group limit (${groupQuota.limit}) reached on your current plan. Upgrade to Plus, Pro, or Elite to create & join more groups.`;
+                  setGroupLimitNotice(reason);
+                  showUpgradePrompt('Groups Limit Reached', reason);
+                  return;
+                }
+                setGroupLimitNotice(null);
+                setCreateGroupOpen(true);
+              }}
+              className="text-[13.5px] font-semibold text-[#52525B] hover:text-[#111111] inline-flex items-center gap-1 shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>Create Group</span>
             </button>
           </div>
+
+          {groupLimitNotice && (
+            <div className="rounded-[18px] bg-white border border-[#FDE68A] p-3.5 flex items-center justify-between gap-3 shadow-2xs">
+              <p className="text-[12px] font-medium text-[#92400E] leading-snug">
+                {groupLimitNotice}
+              </p>
+              <button
+                type="button"
+                onClick={onOpenPricing}
+                className="h-8 px-3 rounded-full bg-[#111827] text-white text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                <Crown className="w-3 h-3 text-[#FBBF24]" />
+                <span>Upgrade</span>
+              </button>
+            </div>
+          )}
 
           <div className="space-y-3">
             {groups.map((group) => {

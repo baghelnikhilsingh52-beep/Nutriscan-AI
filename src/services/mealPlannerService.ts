@@ -4,16 +4,24 @@ import {
 } from './firebase';
 import type {
   DietPreference,
+  MealSlotId,
   NutritionGoal,
   NutritionTargets,
   WeeklyMealPlanState,
 } from '../types/nutriscan';
+import {
+  createDefaultPlannerRoutineProfile,
+  type PlannerAgeGroupId,
+  type PlannerRoutineProfile,
+  type SpecializedPlannerModeId,
+} from '../utils/aiDailyPlannerEngine';
 import {
   createDefaultWeeklyMealPlan,
   sanitizeAiWeeklyPlan,
 } from '../utils/mealPlannerEngine';
 
 const MEAL_PLANNER_STORAGE_KEY = 'nutriscan_weekly_meal_plan_v1';
+const PLANNER_ROUTINE_STORAGE_KEY = 'nutriscan_planner_routine_v1';
 
 function readStorage<T>(key: string, fallback: T): T {
   if (typeof window === 'undefined') return fallback;
@@ -32,6 +40,54 @@ function writeStorage<T>(key: string, value: T): void {
   } catch {
     // Ignore quota errors
   }
+}
+
+function buildAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const rawSession =
+      typeof window !== 'undefined'
+        ? window.localStorage.getItem('nutriscan_active_session_v1')
+        : null;
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession) as { accountId?: unknown };
+      if (typeof parsed.accountId === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(parsed.accountId)) {
+        headers['X-NutriScan-User'] = parsed.accountId;
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return headers;
+}
+
+export function getPlannerRoutineProfile(
+  userId: string,
+  userAge?: number,
+): PlannerRoutineProfile {
+  const all = readStorage<Record<string, PlannerRoutineProfile>>(PLANNER_ROUTINE_STORAGE_KEY, {});
+  const existing = all[userId];
+  if (existing && existing.wakeTime24 && existing.sleepTime24 && existing.ageGroup) {
+    return existing;
+  }
+  const starter = createDefaultPlannerRoutineProfile(userAge);
+  all[userId] = starter;
+  writeStorage(PLANNER_ROUTINE_STORAGE_KEY, all);
+  return starter;
+}
+
+export function savePlannerRoutineProfile(
+  userId: string,
+  profile: PlannerRoutineProfile,
+): PlannerRoutineProfile {
+  const all = readStorage<Record<string, PlannerRoutineProfile>>(PLANNER_ROUTINE_STORAGE_KEY, {});
+  const stamped: PlannerRoutineProfile = {
+    ...profile,
+    updatedAt: new Date().toISOString(),
+  };
+  all[userId] = stamped;
+  writeStorage(PLANNER_ROUTINE_STORAGE_KEY, all);
+  return stamped;
 }
 
 export function getWeeklyMealPlanForUser(
@@ -95,22 +151,16 @@ export async function requestAiWeeklyMealPlan(input: {
   activeActivityName?: string;
   activeActivityFocus?: string;
   hydrationReminder?: string;
+  ageGroup?: PlannerAgeGroupId;
+  wakeTime24?: string;
+  sleepTime24?: string;
+  plannerMode?: SpecializedPlannerModeId;
+  allergies?: string[];
+  customAllergies?: string[];
+  dietaryCautions?: string[];
+  slotTimings?: Record<MealSlotId, string>;
 }): Promise<{ plan: WeeklyMealPlanState; summary: string }> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  try {
-    const rawSession =
-      typeof window !== 'undefined'
-        ? window.localStorage.getItem('nutriscan_active_session_v1')
-        : null;
-    if (rawSession) {
-      const parsed = JSON.parse(rawSession) as { accountId?: unknown };
-      if (typeof parsed.accountId === 'string' && /^[a-zA-Z0-9_-]{3,80}$/.test(parsed.accountId)) {
-        headers['X-NutriScan-User'] = parsed.accountId;
-      }
-    }
-  } catch {
-    // Ignore storage access errors
-  }
+  const headers = buildAuthHeaders();
 
   const res = await fetch('/api/plan-week', {
     method: 'POST',
@@ -125,6 +175,14 @@ export async function requestAiWeeklyMealPlan(input: {
       activeActivityName: input.activeActivityName,
       activeActivityFocus: input.activeActivityFocus,
       hydrationReminder: input.hydrationReminder,
+      ageGroup: input.ageGroup,
+      wakeTime24: input.wakeTime24,
+      sleepTime24: input.sleepTime24,
+      plannerMode: input.plannerMode,
+      allergies: input.allergies,
+      customAllergies: input.customAllergies,
+      dietaryCautions: input.dietaryCautions,
+      slotTimings: input.slotTimings,
     }),
   });
 
@@ -150,3 +208,66 @@ export async function requestAiWeeklyMealPlan(input: {
         : 'AI generated a balanced 7-day Indian home meal plan for your calorie & protein goals.',
   };
 }
+
+export interface AiSpecializedPlannerInsight {
+  headline: string;
+  guidanceBullets: string[];
+  sampleMeals: Array<{
+    slotLabel: string;
+    timeLabel: string;
+    dishName: string;
+    nutritionNote: string;
+  }>;
+  groceryTips: string[];
+  educationalNote: string;
+  grounded: boolean;
+  sources: Array<{ title: string; uri: string }>;
+}
+
+export async function requestAiSpecializedPlannerMode(input: {
+  modeId: SpecializedPlannerModeId;
+  modeLabel: string;
+  ageGroup: PlannerAgeGroupId;
+  wakeTime24: string;
+  sleepTime24: string;
+  dietPreference: DietPreference;
+  cityLabel: string;
+  dailyCalories: number;
+  proteinGrams: number;
+  allergies?: string[];
+  customAllergies?: string[];
+  dietaryCautions?: string[];
+}): Promise<AiSpecializedPlannerInsight> {
+  const headers = buildAuthHeaders();
+  const res = await fetch('/api/planner-mode-ai', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(input),
+  });
+
+  let data: Partial<AiSpecializedPlannerInsight> & { error?: string } = {};
+  try {
+    data = (await res.json()) as typeof data;
+  } catch {
+    data = {};
+  }
+
+  if (!res.ok || !data.headline) {
+    throw new Error(
+      data.error || 'Could not refresh live Gemini planner insights right now. Please retry.',
+    );
+  }
+
+  return {
+    headline: data.headline,
+    guidanceBullets: Array.isArray(data.guidanceBullets) ? data.guidanceBullets : [],
+    sampleMeals: Array.isArray(data.sampleMeals) ? data.sampleMeals : [],
+    groceryTips: Array.isArray(data.groceryTips) ? data.groceryTips : [],
+    educationalNote:
+      data.educationalNote ||
+      'Sample routine timings — adjust any slot to match your personal schedule.',
+    grounded: Boolean(data.grounded),
+    sources: Array.isArray(data.sources) ? data.sources : [],
+  };
+}
+

@@ -4,8 +4,13 @@ import {
   AlertTriangle,
   Bell,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  Clock,
+  Cloud,
+  CloudOff,
   Crown,
+  Database,
   Download,
   Dumbbell,
   FileText,
@@ -19,9 +24,12 @@ import {
   Megaphone,
   Plus,
   Printer,
+  RefreshCw,
+  RotateCcw,
   Scale,
   Search,
   Send,
+  Server,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -35,6 +43,9 @@ import {
 import {
   ADMIN_EMAIL,
   formatSubscriptionBadge,
+  normalizeToPaidTier,
+  PLAN_CATALOG,
+  PLAN_ORDER,
   resolveEffectiveTier,
 } from '../../config/planConfig';
 import {
@@ -51,7 +62,14 @@ import {
   listLocalFeedbackRecords,
   loadMergedAdminFeedback,
 } from '../../services/feedbackService';
-import { fetchAdminLeadsFromFirestore } from '../../services/firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { FOOD_ENCYCLOPEDIA_ITEMS } from '../../data/foodEncyclopediaData';
+import { getLocalCachedEncyclopediaFoods } from '../../services/encyclopediaCacheService';
+import {
+  auth,
+  fetchAdminLeadsFromFirestore,
+  probeFirestoreStatus,
+} from '../../services/firebase';
 import {
   getDateKey,
   getUserTrackingPreferences,
@@ -73,10 +91,16 @@ import type {
   DietPreference,
   FeedbackRating,
   FoodAllergy,
+  PaidPlanId,
   RegisteredLeadRecord,
   UserAccount,
   UserFeedbackRecord,
+  UserUsageRecord,
 } from '../../types/nutriscan';
+import {
+  getAnalyticsWindowStatus,
+  getMicronutrientsWindowStatus,
+} from '../../utils/usageLimitsEngine';
 import {
   COMPLAINT_FILTER_TABS,
   countComplaintsByCategory,
@@ -89,11 +113,14 @@ import {
 } from '../../utils/feedbackHelpers';
 import { DIET_LABELS, GOAL_LABELS } from '../../utils/nutritionEngine';
 import type { LegalTab } from '../../utils/legalContent';
+import { BrandLogo } from '../BrandLogo';
 import { LegalDocumentsModal } from '../legal/LegalDocumentsModal';
 
 interface ProfileViewProps {
   account: UserAccount;
   todayIntake: DailyIntake;
+  dailyUsage: UserUsageRecord;
+  usageWindowNowMs: number;
   feedbackRevision?: number;
   complaintRevision?: number;
   onAccountUpdated: (updated: UserAccount) => void;
@@ -103,7 +130,12 @@ interface ProfileViewProps {
   onOpenPdfReport: () => void;
   activeFitnessActivityName?: string;
   onOpenFitnessNutrition?: () => void;
+  activeFoodRiskGuardsCount?: number;
+  onOpenFoodRisks?: () => void;
   onOpenPricing: () => void;
+  onSwitchAdminPlan: (planId: PaidPlanId) => Promise<void>;
+  onSimulateTimerBlur: () => void;
+  onResetUsageTimers: () => void;
   onToggleTrialExpiry: () => Promise<void>;
   onLogout: () => Promise<void>;
   onDeleteAccount: () => Promise<void>;
@@ -194,6 +226,8 @@ type ProfileModalType =
 export function ProfileView({
   account,
   todayIntake,
+  dailyUsage,
+  usageWindowNowMs,
   feedbackRevision = 0,
   complaintRevision = 0,
   onAccountUpdated,
@@ -203,7 +237,12 @@ export function ProfileView({
   onOpenPdfReport,
   activeFitnessActivityName,
   onOpenFitnessNutrition,
+  activeFoodRiskGuardsCount = 0,
+  onOpenFoodRisks,
   onOpenPricing,
+  onSwitchAdminPlan,
+  onSimulateTimerBlur,
+  onResetUsageTimers,
   onToggleTrialExpiry,
   onLogout,
   onDeleteAccount,
@@ -257,8 +296,79 @@ export function ProfileView({
   const [webhookMsg, setWebhookMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [emailSentNote, setEmailSentNote] = useState('');
   const [togglingTrial, setTogglingTrial] = useState(false);
+  const [switchingPlanId, setSwitchingPlanId] = useState<PaidPlanId | null>(null);
+  const [cloudSynced, setCloudSynced] = useState<boolean>(() =>
+    Boolean(auth.currentUser?.emailVerified),
+  );
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [diagnosticsState, setDiagnosticsState] = useState<{
+    geminiConfigured: boolean;
+    visionModel: string;
+    coachModel: string;
+    searchGroundingEnabled: boolean;
+    firestoreLabel: string;
+    firestoreConnected: boolean;
+    starterFoodsCount: number;
+    liveCachedCount: number;
+    checkedAtLabel: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setCloudSynced(Boolean(firebaseUser?.emailVerified));
+    });
+    return () => unsub();
+  }, []);
+
+  const runDiagnosticsCheck = async () => {
+    setDiagnosticsLoading(true);
+    try {
+      const [diagRes, fsProbe] = await Promise.all([
+        fetch('/api/diagnostics')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        probeFirestoreStatus().catch(() => ({
+          connected: false,
+          signedIn: false,
+          verified: false,
+          label: 'Local Device Mode',
+        })),
+      ]);
+      const liveCachedCount = getLocalCachedEncyclopediaFoods().length;
+      setDiagnosticsState({
+        geminiConfigured: Boolean(diagRes?.geminiConfigured),
+        visionModel:
+          typeof diagRes?.visionModel === 'string' ? diagRes.visionModel : 'gemini-2.5-flash',
+        coachModel:
+          typeof diagRes?.coachModel === 'string' ? diagRes.coachModel : 'gemini-2.5-flash',
+        searchGroundingEnabled: Boolean(diagRes?.searchGroundingEnabled),
+        firestoreLabel: fsProbe.label,
+        firestoreConnected: fsProbe.connected,
+        starterFoodsCount: FOOD_ENCYCLOPEDIA_ITEMS.length,
+        liveCachedCount,
+        checkedAtLabel: new Date().toLocaleTimeString('en-IN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      });
+    } finally {
+      setDiagnosticsLoading(false);
+    }
+  };
 
   const effectiveTier = resolveEffectiveTier(account.subscription);
+  const activePaidTier = normalizeToPaidTier(effectiveTier);
+  const microWindowStatus = getMicronutrientsWindowStatus(
+    dailyUsage,
+    effectiveTier,
+    usageWindowNowMs,
+  );
+  const analyticsWindowStatus = getAnalyticsWindowStatus(
+    dailyUsage,
+    effectiveTier,
+    usageWindowNowMs,
+  );
   const isHindi = account.onboarding.language === 'HI';
 
   // Live remaining calories & macros from today's logged meals
@@ -308,12 +418,18 @@ export function ProfileView({
 
   const kpis = useMemo(() => {
     const total = leads.length;
-    const trials = leads.filter(
-      (l) => l.planTier === 'trial_active' || l.planTier === 'trial_expired',
+    const starterAndTrials = leads.filter(
+      (l) =>
+        l.planTier === 'starter' ||
+        l.planTier === 'basic' ||
+        l.planTier === 'trial_active' ||
+        l.planTier === 'trial_expired',
     ).length;
-    const basic = leads.filter((l) => l.planTier === 'basic').length;
-    const pro = leads.filter((l) => l.planTier === 'pro').length;
-    return { total, trials, basic, pro };
+    const plus = leads.filter((l) => l.planTier === 'plus').length;
+    const proAndElite = leads.filter(
+      (l) => l.planTier === 'pro' || l.planTier === 'elite',
+    ).length;
+    return { total, starterAndTrials, plus, proAndElite };
   }, [leads]);
 
   const feedbackCounts = useMemo(() => countFeedbackByRating(feedbackItems), [feedbackItems]);
@@ -467,7 +583,7 @@ export function ProfileView({
 
   const handleDownloadSummaryReport = () => {
     const lines = [
-      'NUTRISCAN AI — NUTRITION & WEIGHT PROGRESS REPORT',
+      'HEALTHNUTRI AI — NUTRITION & WEIGHT PROGRESS REPORT',
       `Generated: ${new Date().toLocaleString('en-IN')}`,
       `Member: ${account.fullName} (${account.email})`,
       `Location: ${account.onboarding.city}, ${account.onboarding.state}`,
@@ -491,7 +607,7 @@ export function ProfileView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nutriscan-summary-${getDateKey(new Date())}.txt`;
+    a.download = `healthnutri-summary-${getDateKey(new Date())}.txt`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -520,7 +636,7 @@ export function ProfileView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nutriscan-registered-users-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `healthnutri-registered-users-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -569,6 +685,22 @@ export function ProfileView({
 
   return (
     <div className="space-y-5 pb-36">
+      {/* Brand Profile Header */}
+      <header
+        data-testid="profile-brand-header"
+        className="rounded-[22px] bg-white shadow-[0_6px_20px_rgba(17,17,17,0.045)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3"
+      >
+        <BrandLogo variant="header" size="sm" />
+        <div className="text-right min-w-0">
+          <p className="font-display font-bold text-[13px] text-[#111827] truncate">
+            {account.fullName}
+          </p>
+          <p className="text-[11px] font-semibold text-[#059669] truncate">
+            {formatSubscriptionBadge(account.subscription)}
+          </p>
+        </div>
+      </header>
+
       {/* Admin Sub-Tab Switcher (ONLY unlocked for nikhilbaghel656@gmail.com) */}
       {adminUnlocked && (
         <div className="grid grid-cols-2 p-1 rounded-full bg-[#ECEEF2] border border-black/[0.06]">
@@ -671,11 +803,114 @@ export function ProfileView({
             </div>
           </section>
 
+          {/* 1B. FOUNDER ADMIN QUICK-SWITCH PREVIEW & USAGE SIMULATOR (Exclusive to nikhilbaghel656@gmail.com) */}
+          {adminUnlocked && (
+            <section
+              data-testid="founder-admin-plan-switcher"
+              aria-label="Founder Admin Plan Preview"
+              className="rounded-[22px] bg-white shadow-[0_6px_20px_rgba(17,17,17,0.045)] border border-[#E5E7EB] p-4 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Crown className="w-4 h-4 text-[#D97706] shrink-0" />
+                  <div className="min-w-0">
+                    <h2 className="font-display font-bold text-[14.5px] text-[#111827]">
+                      Founder Plan Preview
+                    </h2>
+                    <p className="text-[11px] text-[#6B7280] truncate">
+                      1-tap switch plans &amp; test daily timed blur
+                    </p>
+                  </div>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[10.5px] font-bold shrink-0">
+                  {formatSubscriptionBadge(account.subscription)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {PLAN_ORDER.map((planId) => {
+                  const plan = PLAN_CATALOG[planId];
+                  const isActive = activePaidTier === planId && effectiveTier !== 'trial_expired';
+                  const isBusy = switchingPlanId === planId;
+                  return (
+                    <button
+                      key={planId}
+                      type="button"
+                      disabled={switchingPlanId !== null}
+                      data-testid={`admin-switch-${planId}`}
+                      onClick={async () => {
+                        setSwitchingPlanId(planId);
+                        try {
+                          await onSwitchAdminPlan(planId);
+                        } finally {
+                          setSwitchingPlanId(null);
+                        }
+                      }}
+                      className={`h-10 px-3 rounded-[14px] border text-[12px] font-semibold transition-all flex items-center justify-between gap-1 ${
+                        isActive
+                          ? 'bg-[#111827] text-white border-[#111827]'
+                          : 'bg-[#F8F9FA] text-[#111827] border-[#E5E7EB] hover:border-[#111827]'
+                      }`}
+                    >
+                      <span>{plan.shortName}</span>
+                      <span className="font-mono text-[11px] opacity-85">
+                        {isBusy ? '...' : `₹${plan.priceInr.toLocaleString('en-IN')}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  data-testid="admin-simulate-blur-btn"
+                  onClick={onSimulateTimerBlur}
+                  className="h-9 px-3 rounded-full bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#FEF3C7]"
+                >
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Simulate Timer Blur</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="admin-reset-usage-btn"
+                  onClick={onResetUsageTimers}
+                  className="h-9 px-3 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#111827] text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#ECEEF2]"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>Reset Today Usage</span>
+                </button>
+              </div>
+
+              <div className="rounded-[14px] bg-[#F8F9FA] border border-[#E5E7EB] px-3 py-2 flex items-center justify-between gap-2 text-[11px] text-[#4B5563]">
+                <span>Micronutrients: <strong className="text-[#111827]">{microWindowStatus.badgeText}</strong></span>
+                <span>Analytics: <strong className="text-[#111827]">{analyticsWindowStatus.badgeText}</strong></span>
+              </div>
+            </section>
+          )}
+
           {/* 2. ACCOUNT CARD */}
           <section className="space-y-2">
-            <h2 className="text-[14px] font-bold text-[#71717A] px-1">
-              {isHindi ? 'खाता' : 'Account'}
-            </h2>
+            <div className="flex items-center justify-between gap-2 px-1">
+              <h2 className="text-[14px] font-bold text-[#71717A]">
+                {isHindi ? 'खाता' : 'Account'}
+              </h2>
+              <span
+                data-testid="profile-cloud-sync-pill"
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold border ${
+                  cloudSynced
+                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                    : 'bg-white border-[#E5E7EB] text-[#6B7280]'
+                }`}
+              >
+                {cloudSynced ? (
+                  <Cloud className="w-3 h-3 text-[#10B981]" />
+                ) : (
+                  <CloudOff className="w-3 h-3 text-[#9CA3AF]" />
+                )}
+                <span>{cloudSynced ? 'Cloud Synced' : 'Local Device Mode — Sign in to Sync'}</span>
+              </span>
+            </div>
             <div className="rounded-[24px] bg-white shadow-[0_6px_20px_rgba(17,17,17,0.045)] border border-black/[0.04] divide-y divide-black/[0.06] overflow-hidden">
               <button
                 type="button"
@@ -838,6 +1073,30 @@ export function ProfileView({
                 </button>
               )}
 
+              {onOpenFoodRisks && (
+                <button
+                  type="button"
+                  data-testid="profile-food-risks-card"
+                  onClick={onOpenFoodRisks}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[#FAFAFB] text-left"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <ShieldCheck className="w-[19px] h-[19px] text-[#B45309] shrink-0" />
+                    <div className="min-w-0">
+                      <span className="block font-semibold text-[14.5px] text-[#111111]">
+                        Food Risks &amp; Allergy Guard
+                      </span>
+                      <span className="block text-[12px] text-[#71717A] truncate">
+                        {activeFoodRiskGuardsCount > 0
+                          ? `${activeFoodRiskGuardsCount} personal allergy/caution guards active`
+                          : 'Manage allergies, dietary cautions & Benefits vs Risks'}
+                      </span>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={openWeightModal}
@@ -928,8 +1187,8 @@ export function ProfileView({
                   <FlaskConical className="w-[18px] h-[18px] text-[#10B981] shrink-0" />
                   <span className="font-medium text-[13.5px] text-[#52525B]">
                     {effectiveTier === 'trial_expired'
-                      ? 'Test Mode: Reset 7-Day Free Trial'
-                      : 'Test Mode: Simulate 7-Day Trial Expiry'}
+                      ? 'Test Mode: Reset 4-Day Elite Trial'
+                      : 'Test Mode: Simulate 4-Day Trial Expiry'}
                   </span>
                 </div>
                 <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
@@ -1096,6 +1355,127 @@ export function ProfileView({
             </div>
           </section>
 
+          {/* 6. COLLAPSIBLE SYSTEM & AI DIAGNOSTICS CARD */}
+          <section className="rounded-[22px] bg-white border border-[#E5E7EB] overflow-hidden">
+            <button
+              type="button"
+              data-testid="profile-diagnostics-toggle"
+              aria-expanded={diagnosticsOpen}
+              onClick={() => {
+                const next = !diagnosticsOpen;
+                setDiagnosticsOpen(next);
+                if (next && !diagnosticsState) {
+                  void runDiagnosticsCheck();
+                }
+              }}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAFAFB] transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Server className="w-[18px] h-[18px] text-[#111827] shrink-0" />
+                <div className="min-w-0">
+                  <span className="block font-semibold text-[14px] text-[#111827]">
+                    System &amp; AI Diagnostics
+                  </span>
+                  <span className="block text-[11.5px] text-[#6B7280] truncate">
+                    Live verification for Gemini Vision, Search Grounding &amp; Cloud Sync
+                  </span>
+                </div>
+              </div>
+              <ChevronDown
+                className={`w-4 h-4 text-[#6B7280] shrink-0 transition-transform ${
+                  diagnosticsOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {diagnosticsOpen && (
+              <div
+                data-testid="profile-diagnostics-panel"
+                className="px-4 pb-4 pt-2 border-t border-[#E5E7EB] space-y-2.5 text-[12px]"
+              >
+                <div className="grid grid-cols-1 gap-2">
+                  <div className="flex items-center justify-between gap-2 rounded-[14px] bg-[#F8F9FA] border border-[#E5E7EB] px-3 py-2">
+                    <span className="text-[#4B5563] font-medium">Gemini API Key</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        diagnosticsState?.geminiConfigured
+                          ? 'bg-[#ECFDF5] text-[#065F46]'
+                          : 'bg-[#FEF2F2] text-[#B91C1C]'
+                      }`}
+                    >
+                      {diagnosticsLoading && !diagnosticsState
+                        ? 'Checking...'
+                        : diagnosticsState?.geminiConfigured
+                          ? `Configured (${diagnosticsState.visionModel})`
+                          : 'Not Configured'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-[14px] bg-[#F8F9FA] border border-[#E5E7EB] px-3 py-2">
+                    <span className="text-[#4B5563] font-medium">Google Search Grounding</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        diagnosticsState?.searchGroundingEnabled
+                          ? 'bg-[#ECFDF5] text-[#065F46]'
+                          : 'bg-[#FFFBEB] text-[#B45309]'
+                      }`}
+                    >
+                      {diagnosticsLoading && !diagnosticsState
+                        ? 'Checking...'
+                        : diagnosticsState?.searchGroundingEnabled
+                          ? 'Available'
+                          : 'Unavailable'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-[14px] bg-[#F8F9FA] border border-[#E5E7EB] px-3 py-2">
+                    <span className="text-[#4B5563] font-medium">Firebase Auth &amp; Firestore</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        diagnosticsState?.firestoreConnected && cloudSynced
+                          ? 'bg-[#ECFDF5] text-[#065F46]'
+                          : 'bg-white border border-[#E5E7EB] text-[#374151]'
+                      }`}
+                    >
+                      {diagnosticsLoading && !diagnosticsState
+                        ? 'Probing...'
+                        : diagnosticsState?.firestoreLabel ?? 'Local Device Mode'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 rounded-[14px] bg-[#F8F9FA] border border-[#E5E7EB] px-3 py-2">
+                    <span className="text-[#4B5563] font-medium flex items-center gap-1.5 shrink-0">
+                      <Database className="w-3.5 h-3.5 text-[#6B7280]" />
+                      <span>Cached Foods</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-[#111827] tabular-nums whitespace-nowrap">
+                      {(diagnosticsState?.starterFoodsCount ?? FOOD_ENCYCLOPEDIA_ITEMS.length)} starter ·{' '}
+                      {diagnosticsState?.liveCachedCount ?? getLocalCachedEncyclopediaFoods().length}{' '}
+                      cached
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] text-[#6B7280]">
+                    {diagnosticsState?.checkedAtLabel
+                      ? `Last checked at ${diagnosticsState.checkedAtLabel}`
+                      : 'Runs live server & Firestore probe'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={diagnosticsLoading}
+                    onClick={() => void runDiagnosticsCheck()}
+                    className="h-8 px-3 rounded-full bg-[#111827] text-white text-[11.5px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#1F2937] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${diagnosticsLoading ? 'animate-spin' : ''}`} />
+                    <span>{diagnosticsLoading ? 'Checking...' : 'Refresh Checks'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* Subtle App Version Label */}
           <p className="text-center text-[11.5px] font-mono font-semibold tracking-wider text-[#71717A] pt-1">
             v1.0.0
@@ -1162,21 +1542,21 @@ export function ProfileView({
               </p>
             </div>
             <div className="rounded-[20px] bg-white border border-black/[0.06] p-4 shadow-xs">
-              <span className="text-[12px] text-[#5F5E62]">7-Day Trials</span>
+              <span className="text-[12px] text-[#5F5E62]">Starter &amp; Trials</span>
               <p className="font-display text-[26px] font-bold text-[#10B981] tabular-nums mt-0.5">
-                {kpis.trials}
+                {kpis.starterAndTrials}
               </p>
             </div>
             <div className="rounded-[20px] bg-white border border-black/[0.06] p-4 shadow-xs">
-              <span className="text-[12px] text-[#5F5E62]">Basic Users</span>
+              <span className="text-[12px] text-[#5F5E62]">Plus Users (₹500)</span>
               <p className="font-display text-[26px] font-bold text-[#111111] tabular-nums mt-0.5">
-                {kpis.basic}
+                {kpis.plus}
               </p>
             </div>
             <div className="rounded-[20px] bg-white border border-black/[0.06] p-4 shadow-xs">
-              <span className="text-[12px] text-[#5F5E62]">Pro Users</span>
+              <span className="text-[12px] text-[#5F5E62]">Pro &amp; Elite Users</span>
               <p className="font-display text-[26px] font-bold text-[#D97706] tabular-nums mt-0.5">
-                {kpis.pro}
+                {kpis.proAndElite}
               </p>
             </div>
           </section>
@@ -1775,7 +2155,7 @@ export function ProfileView({
                   <div className="rounded-2xl bg-[#ECFDF5] p-4 text-center space-y-2">
                     <CheckCircle2 className="w-8 h-8 text-[#10B981] mx-auto" />
                     <p className="font-display font-bold text-[#065F46]">Thank you! Request saved.</p>
-                    <p className="text-[12.5px] text-[#047857]">Our NutriScan AI product team reviews every user suggestion.</p>
+                    <p className="text-[12.5px] text-[#047857]">Our HealthNutri AI product team reviews every user suggestion.</p>
                   </div>
                 ) : (
                   <>
@@ -1804,7 +2184,7 @@ export function ProfileView({
                   {ADMIN_EMAIL}
                 </div>
                 <a
-                  href={`mailto:${ADMIN_EMAIL}?subject=${encodeURIComponent('NutriScan AI Support Request')}`}
+                  href={`mailto:${ADMIN_EMAIL}?subject=${encodeURIComponent('HealthNutri AI Support Request')}`}
                   className="w-full h-11 rounded-full bg-[#18181B] text-white font-semibold text-[14px] inline-flex items-center justify-center gap-2"
                 >
                   <Mail className="w-4 h-4" />
@@ -1871,7 +2251,7 @@ export function ProfileView({
                   </button>
                 </div>
                 <p className="text-[13.5px] text-[#52525B] leading-relaxed">
-                  This permanently deletes your NutriScan AI login account, cloud profile, daily
+                  This permanently deletes your HealthNutri AI login account, cloud profile, daily
                   meal logs, 7-day meal plans &amp; alarms, feedback records, weigh-ins, and saved
                   progress photos. This action cannot be undone.
                 </p>

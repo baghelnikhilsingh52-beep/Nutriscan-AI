@@ -17,7 +17,7 @@ export const COMPLAINT_FILTER_TABS: Array<'All' | AppComplaintCategory> = [
 export const COMPLAINT_FORMSUBMIT_ENDPOINT = FORMSUBMIT_ADMIN_ENDPOINT;
 
 export function buildFormSubmitComplaintSubject(category: AppComplaintCategory): string {
-  return `NutriScan AI App Complaint — ${category}`;
+  return `HealthNutri AI App Complaint — ${category}`;
 }
 
 export function buildFormSubmitComplaintPayload(record: AppComplaintRecord): Record<string, string> {

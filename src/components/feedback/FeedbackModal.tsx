@@ -100,7 +100,7 @@ export function FeedbackModal({
                 Rate &amp; Share Feedback
               </h2>
               <p className="text-[11.5px] text-[#D4AF37]/90 truncate">
-                Sent directly to NutriScan AI founder team
+                Sent directly to HealthNutri AI founder team
               </p>
             </div>
           </div>
@@ -152,7 +152,7 @@ export function FeedbackModal({
                 onClick={onClose}
                 className="w-full h-12 rounded-full bg-[#18181B] text-white font-semibold text-[14.5px] hover:bg-[#27272A] transition-colors"
               >
-                Back to NutriScan AI
+                Back to HealthNutri AI
               </button>
             </div>
           ) : (
@@ -161,7 +161,7 @@ export function FeedbackModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="text-[13px] font-bold text-[#111111]">
-                    How is your NutriScan AI experience? <span className="text-[#DC2626]">*</span>
+                    How is your HealthNutri AI experience? <span className="text-[#DC2626]">*</span>
                   </label>
                 </div>
 

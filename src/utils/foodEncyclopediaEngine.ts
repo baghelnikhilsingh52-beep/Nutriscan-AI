@@ -156,75 +156,284 @@ export function getPrimarySortLetter(foodName: string): string {
   return match ? match[0] : '#';
 }
 
+export function normalizeSearchText(input: string): string {
+  return input
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[()/,·\-_'"`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Phonetic & spelling-variant normalizer tailored to Indian Hinglish & English foods:
+ * - Maps common vowel swaps (ea/ee/ie -> i, oo/ou -> u, aa -> a)
+ * - Collapses double consonants (corrinder -> corinder, brocoli == broccoli, bananna -> banana)
+ * - Preserves Devanagari Unicode characters cleanly
+ */
+export function phoneticNormalizeToken(token: string): string {
+  const cleaned = normalizeSearchText(token);
+  if (!cleaned) return '';
+  if (/[^\x00-\x7F]/.test(cleaned)) {
+    return cleaned.replace(/\s+/g, '');
+  }
+  return cleaned
+    .replace(/\s+/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/ea|ee|ie/g, 'i')
+    .replace(/oo|ou/g, 'u')
+    .replace(/aa/g, 'a')
+    .replace(/([a-z])\1+/g, '$1');
+}
+
+/**
+ * Bounded Damerau-Levenshtein (Optimal String Alignment) edit distance.
+ * Treats single insertions, deletions, substitutions, and adjacent transpositions as 1 edit.
+ */
+export function boundedEditDistance(a: string, b: string, maxDist: number): number {
+  if (a === b) return 0;
+  const lenA = a.length;
+  const lenB = b.length;
+  if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+  if (lenA === 0) return lenB;
+  if (lenB === 0) return lenA;
+
+  const dp: number[][] = Array.from({ length: lenA + 1 }, () =>
+    new Array<number>(lenB + 1).fill(0),
+  );
+  for (let i = 0; i <= lenA; i++) dp[i][0] = i;
+  for (let j = 0; j <= lenB; j++) dp[0][j] = j;
+
+  for (let i = 1; i <= lenA; i++) {
+    let rowMin = maxDist + 1;
+    for (let j = 1; j <= lenB; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+  return dp[lenA][lenB];
+}
+
+/**
+ * Computes a positive relevance score if `item` matches `rawQuery` (supporting English,
+ * Hinglish, Hindi Devanagari, phonetic vowel swaps like beatroot/amrud, and typos like corrinder).
+ * Returns 0 when no match.
+ */
+export function scoreFoodSearchMatch(item: FoodEncyclopediaItem, rawQuery: string): number {
+  const normQuery = normalizeSearchText(rawQuery);
+  if (!normQuery) return 1;
+
+  const compactQuery = normQuery.replace(/\s+/g, '');
+  const phoneticQuery = phoneticNormalizeToken(normQuery);
+
+  const primaryStrings = [
+    item.foodName,
+    item.regionalName,
+    item.brandName ?? '',
+    ...(item.searchAliases ?? []),
+  ]
+    .map(normalizeSearchText)
+    .filter(Boolean);
+
+  let bestPhraseScore = 0;
+
+  for (const entry of primaryStrings) {
+    const compactEntry = entry.replace(/\s+/g, '');
+    if (entry === normQuery || compactEntry === compactQuery) {
+      bestPhraseScore = Math.max(bestPhraseScore, 100);
+      continue;
+    }
+    if (entry.startsWith(normQuery) || compactEntry.startsWith(compactQuery)) {
+      bestPhraseScore = Math.max(bestPhraseScore, 88);
+      continue;
+    }
+    if (entry.includes(normQuery) || compactEntry.includes(compactQuery)) {
+      bestPhraseScore = Math.max(bestPhraseScore, 76);
+      continue;
+    }
+
+    const phoneticEntry = phoneticNormalizeToken(entry);
+    if (phoneticQuery.length >= 3 && phoneticEntry) {
+      if (phoneticEntry === phoneticQuery) {
+        bestPhraseScore = Math.max(bestPhraseScore, 86);
+        continue;
+      }
+      if (phoneticQuery.length >= 4 && phoneticEntry.includes(phoneticQuery)) {
+        bestPhraseScore = Math.max(bestPhraseScore, 70);
+        continue;
+      }
+    }
+
+    // Whole-phrase fuzzy match for typos (strictly guarded so short words like chilli/cheeni never collide)
+    if (compactQuery.length >= 4 && compactEntry.length >= 4 && compactQuery[0] === compactEntry[0]) {
+      const maxDist = compactQuery.length >= 7 ? 2 : 1;
+      const rawDist = boundedEditDistance(compactQuery, compactEntry, maxDist);
+      if (rawDist <= maxDist && (compactQuery.length >= 5 || compactQuery.slice(0, 2) === compactEntry.slice(0, 2))) {
+        bestPhraseScore = Math.max(bestPhraseScore, 62 - rawDist * 6);
+        continue;
+      }
+      if (phoneticQuery.length >= 6 && phoneticEntry.length >= 6 && phoneticQuery[0] === phoneticEntry[0]) {
+        const phDist = boundedEditDistance(phoneticQuery, phoneticEntry, maxDist);
+        if (phDist <= maxDist) {
+          bestPhraseScore = Math.max(bestPhraseScore, 58 - phDist * 6);
+        }
+      }
+    }
+  }
+
+  if (bestPhraseScore > 0) return bestPhraseScore;
+
+  // Token-level matching across primary words + secondary metadata (category, region, benefits)
+  const primaryWords = Array.from(
+    new Set(
+      primaryStrings
+        .flatMap((s) => s.split(' '))
+        .filter((w) => w.length >= 2),
+    ),
+  );
+  const primaryWordPhonetics = primaryWords.map((w) => ({
+    raw: w,
+    phonetic: phoneticNormalizeToken(w),
+  }));
+
+  const secondaryHaystack = normalizeSearchText(
+    [item.category, item.region, ...item.foodBenefits].join(' '),
+  );
+
+  const tokens = normQuery.split(' ').filter(Boolean);
+  let totalTokenScore = 0;
+
+  for (const tok of tokens) {
+    const phTok = phoneticNormalizeToken(tok);
+    let tokenBest = 0;
+
+    for (const pw of primaryWordPhonetics) {
+      if (pw.raw === tok) {
+        tokenBest = Math.max(tokenBest, 84);
+        break;
+      }
+      if (pw.raw.startsWith(tok) || (tok.length >= 4 && pw.raw.includes(tok))) {
+        tokenBest = Math.max(tokenBest, 66);
+        continue;
+      }
+      if (phTok.length >= 3 && pw.phonetic === phTok) {
+        tokenBest = Math.max(tokenBest, 74);
+        continue;
+      }
+      if (phTok.length >= 4 && pw.phonetic.includes(phTok)) {
+        tokenBest = Math.max(tokenBest, 54);
+        continue;
+      }
+      if (tok.length >= 4 && pw.raw.length >= 3 && tok[0] === pw.raw[0]) {
+        const maxDist = tok.length >= 7 ? 2 : 1;
+        if (maxDist === 2 && pw.raw.length < 5) continue;
+        const dRaw = boundedEditDistance(tok, pw.raw, maxDist);
+        if (dRaw <= maxDist && (tok.length >= 5 || tok.slice(0, 2) === pw.raw.slice(0, 2))) {
+          tokenBest = Math.max(tokenBest, 46 - dRaw * 6);
+          continue;
+        }
+        if (phTok.length >= 6 && pw.phonetic.length >= 6 && phTok[0] === pw.phonetic[0]) {
+          const dPh = boundedEditDistance(phTok, pw.phonetic, maxDist);
+          if (dPh <= maxDist) {
+            tokenBest = Math.max(tokenBest, 42 - dPh * 6);
+          }
+        }
+      }
+    }
+
+    if (tokenBest === 0 && tok.length >= 4 && secondaryHaystack.includes(tok)) {
+      tokenBest = 18;
+    }
+
+    if (tokenBest === 0) {
+      return 0;
+    }
+    totalTokenScore += tokenBest;
+  }
+
+  return Math.round(totalTokenScore / tokens.length);
+}
+
 export function filterEncyclopediaFoods(
   items: FoodEncyclopediaItem[],
   filters: EncyclopediaFilterState,
 ): FoodEncyclopediaItem[] {
-  const q = filters.query.trim().toLowerCase();
+  const q = filters.query.trim();
 
-  return items
-    .filter((item) => {
-      if (filters.category !== 'All 8 Categories' && item.category !== filters.category) {
-        return false;
+  const scored: Array<{ item: FoodEncyclopediaItem; score: number }> = [];
+
+  for (const item of items) {
+    if (filters.category !== 'All 8 Categories' && item.category !== filters.category) {
+      continue;
+    }
+
+    if (filters.region !== 'All' && item.region !== filters.region) {
+      continue;
+    }
+
+    if (
+      filters.bodyGoal &&
+      filters.bodyGoal !== 'All' &&
+      !doesFoodMatchBodyGoal(item, filters.bodyGoal)
+    ) {
+      continue;
+    }
+
+    if (
+      filters.workoutTiming &&
+      filters.workoutTiming !== 'All' &&
+      !doesFoodMatchWorkoutTiming(item, filters.workoutTiming, filters.activeActivityId)
+    ) {
+      continue;
+    }
+
+    if (filters.rareOnly && !item.isRareRegional) {
+      continue;
+    }
+
+    if (filters.vegOnly && !item.isVeg) {
+      continue;
+    }
+
+    if (filters.letter && filters.letter !== 'All') {
+      const target = filters.letter.toUpperCase();
+      const primaryLetter = getPrimarySortLetter(item.foodName);
+      const aliasStarts = (item.searchAliases ?? []).some(
+        (alias) => getPrimarySortLetter(alias) === target,
+      );
+      if (primaryLetter !== target && !aliasStarts) {
+        continue;
       }
+    }
 
-      if (filters.region !== 'All' && item.region !== filters.region) {
-        return false;
-      }
+    const score = q ? scoreFoodSearchMatch(item, q) : 1;
+    if (score <= 0) continue;
 
-      if (filters.bodyGoal && filters.bodyGoal !== 'All' && !doesFoodMatchBodyGoal(item, filters.bodyGoal)) {
-        return false;
-      }
+    scored.push({ item, score });
+  }
 
-      if (
-        filters.workoutTiming &&
-        filters.workoutTiming !== 'All' &&
-        !doesFoodMatchWorkoutTiming(item, filters.workoutTiming, filters.activeActivityId)
-      ) {
-        return false;
-      }
+  if (q) {
+    const topScore = scored.reduce((max, entry) => Math.max(max, entry.score), 0);
+    const filteredScored =
+      topScore >= 70 ? scored.filter((entry) => entry.score >= 45) : scored;
 
-      if (filters.rareOnly && !item.isRareRegional) {
-        return false;
-      }
+    return filteredScored
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.item.foodName.localeCompare(b.item.foodName);
+      })
+      .map((entry) => entry.item);
+  }
 
-      if (filters.vegOnly && !item.isVeg) {
-        return false;
-      }
-
-      if (filters.letter && filters.letter !== 'All') {
-        const target = filters.letter.toUpperCase();
-        const primaryLetter = getPrimarySortLetter(item.foodName);
-        const aliasStarts = (item.searchAliases ?? []).some(
-          (alias) => getPrimarySortLetter(alias) === target,
-        );
-        if (primaryLetter !== target && !aliasStarts) {
-          return false;
-        }
-      }
-
-      if (q) {
-        const haystack = [
-          item.foodName,
-          item.regionalName,
-          item.category,
-          item.region,
-          item.brandName ?? '',
-          ...(item.searchAliases ?? []),
-          ...item.foodBenefits,
-        ]
-          .join(' ')
-          .toLowerCase();
-
-        const tokens = q.split(/\s+/).filter(Boolean);
-        if (!tokens.every((token) => haystack.includes(token))) {
-          return false;
-        }
-      }
-
-      return true;
-    })
-    .sort((a, b) => a.foodName.localeCompare(b.foodName));
+  return scored
+    .sort((a, b) => a.item.foodName.localeCompare(b.item.foodName))
+    .map((entry) => entry.item);
 }
 
 export interface AdjustedFoodNutrition {

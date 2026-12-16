@@ -34,6 +34,10 @@ import {
   getVerifiedSourceBadge,
 } from '../../utils/foodEncyclopediaEngine';
 import {
+  evaluateEncyclopediaItemPersonalMatch,
+  type UserFoodRiskProfile,
+} from '../../utils/foodRiskAnalyzerEngine';
+import {
   INDIVIDUAL_DIGESTION_NOTE,
   resolveFoodTimingForItem,
 } from '../../utils/foodTimingEngine';
@@ -43,6 +47,7 @@ interface FoodDetailSheetProps {
   item: FoodEncyclopediaItem;
   buyQty: number;
   totalBuyCount: number;
+  riskProfile?: UserFoodRiskProfile;
   onClose: () => void;
   onOpenBuyList: () => void;
   onLogFood: (
@@ -75,6 +80,7 @@ export function FoodDetailSheet({
   item,
   buyQty,
   totalBuyCount,
+  riskProfile,
   onClose,
   onOpenBuyList,
   onLogFood,
@@ -115,6 +121,20 @@ export function FoodDetailSheet({
   );
 
   const foodTiming = useMemo(() => resolveFoodTimingForItem(item), [item]);
+
+  const personalMatch = useMemo(
+    () =>
+      evaluateEncyclopediaItemPersonalMatch(
+        item,
+        riskProfile ?? {
+          allergies: [],
+          customAllergies: [],
+          dietaryCautions: [],
+          updatedAtIso: '',
+        },
+      ),
+    [item, riskProfile],
+  );
 
   const healthScore100 = useMemo(
     () => computeEncyclopediaHealthScore100(item, cookingMethod),
@@ -193,6 +213,7 @@ export function FoodDetailSheet({
               <img
                 src={imgSrc}
                 alt={item.foodName}
+                loading="lazy"
                 referrerPolicy="no-referrer"
                 onError={() => {
                   if (imgSrc !== fallbackPhoto) setImgSrc(fallbackPhoto);
@@ -270,18 +291,109 @@ export function FoodDetailSheet({
                   className="inline-flex items-center gap-1 rounded-full bg-[#ECFDF5] text-[#065F46] px-2.5 py-1 text-[11px] font-semibold"
                 >
                   <BadgeCheck className="w-3.5 h-3.5 text-[#10B981]" />
-                  <span>{verifiedSourceLabel}</span>
+                  <span>
+                    {item.isLiveFetched
+                      ? 'Source: Live Google Search + Gemini'
+                      : `Source: ${verifiedSourceLabel || 'ICMR-NIN Base'}`}
+                  </span>
                 </span>
 
-                {item.isLiveFetched && (
-                  <span
-                    data-testid="detail-live-fetched-badge"
-                    className="inline-flex items-center gap-1 rounded-full bg-[#F3F4F6] text-[#111827] border border-[#E5E7EB] px-2.5 py-1 text-[11px] font-semibold"
+                <span
+                  data-testid="detail-personal-match-pill"
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                    personalMatch.severity === 'red'
+                      ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
+                      : personalMatch.severity === 'amber'
+                        ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                        : 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
+                  }`}
+                >
+                  {personalMatch.severity === 'red' ? (
+                    <ShieldAlert className="w-3 h-3 shrink-0" />
+                  ) : personalMatch.severity === 'amber' ? (
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <ShieldCheck className="w-3 h-3 text-[#10B981] shrink-0" />
+                  )}
+                  <span>{personalMatch.pillLabel}</span>
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* 1B. BENEFITS (GREEN) VS CONSIDERATIONS & LIMITS (AMBER) SPLIT + PERSONAL ALERT */}
+          <section
+            data-testid="detail-benefits-considerations-split"
+            className="bg-white rounded-[22px] border border-[#E5E7EB] p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display font-bold text-[14.5px] text-[#111827]">
+                Benefits vs Considerations
+              </h3>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${
+                  personalMatch.severity === 'red'
+                    ? 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]'
+                    : personalMatch.severity === 'amber'
+                      ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                      : 'bg-[#ECFDF5] text-[#065F46] border-[#A7F3D0]'
+                }`}
+              >
+                {personalMatch.status === 'match' ? 'Profile Safe' : 'Personal Caution'}
+              </span>
+            </div>
+
+            {personalMatch.status === 'caution' && personalMatch.alerts.length > 0 && (
+              <div
+                role="alert"
+                data-testid="detail-personal-caution-box"
+                className={`rounded-[16px] border p-3 space-y-1.5 ${
+                  personalMatch.severity === 'red'
+                    ? 'bg-[#FEF2F2] border-[#FECACA]'
+                    : 'bg-[#FFFBEB] border-[#FDE68A]'
+                }`}
+              >
+                {personalMatch.alerts.map((al) => (
+                  <p
+                    key={`${al.type}-${al.label}`}
+                    className={`text-[12px] leading-snug ${
+                      personalMatch.severity === 'red' ? 'text-[#7F1D1D]' : 'text-[#78350F]'
+                    }`}
                   >
-                    <Sparkles className="w-3 h-3 text-[#10B981]" />
-                    <span>Live Verified</span>
-                  </span>
+                    <strong>{al.label}:</strong> {al.reason}
+                  </p>
+                ))}
+                {personalMatch.saferAlternative && (
+                  <p className="text-[11.5px] text-[#065F46] bg-white/90 rounded-[10px] px-2.5 py-1.5 border border-black/[0.05]">
+                    <strong>Safer swap:</strong> {personalMatch.saferAlternative}
+                  </p>
                 )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5">
+              <div className="rounded-[16px] bg-[#ECFDF5]/80 border border-[#A7F3D0] p-3 space-y-1.5">
+                <p className="text-[11.5px] font-bold uppercase tracking-wide text-[#065F46] flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                  <span>Benefits</span>
+                </p>
+                <ul className="space-y-1 text-[12px] text-[#065F46] leading-snug">
+                  {personalMatch.benefitsSummary.map((b) => (
+                    <li key={b}>• {b}</li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="rounded-[16px] bg-[#FFFBEB]/90 border border-[#FDE68A] p-3 space-y-1.5">
+                <p className="text-[11.5px] font-bold uppercase tracking-wide text-[#92400E] flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                  <span>Considerations &amp; Limits</span>
+                </p>
+                <ul className="space-y-1 text-[12px] text-[#78350F] leading-snug">
+                  {personalMatch.considerationsSummary.map((c) => (
+                    <li key={c}>• {c}</li>
+                  ))}
+                </ul>
               </div>
             </div>
           </section>

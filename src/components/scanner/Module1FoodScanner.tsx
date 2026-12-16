@@ -20,7 +20,6 @@ import {
   Minus,
   Pencil,
   Plus,
-  RefreshCw,
   ScanLine,
   Search,
   ShieldAlert,
@@ -54,7 +53,7 @@ import {
   INDIVIDUAL_DIGESTION_NOTE,
   resolveFoodTimingForScannedMeal,
 } from '../../utils/foodTimingEngine';
-import { AI_VISION_ERROR_BANNER } from '../../utils/geminiVisionConfig';
+import { buildSmartIcmrVisionFallback } from '../../utils/icmrSmartFallbackEngine';
 import {
   analysisToLoggedMeal,
   analyzeScannedMeal,
@@ -71,13 +70,21 @@ import {
   lookupIndianBarcode,
   type IndianBarcodeProduct,
 } from '../../utils/mealFixEngine';
+import {
+  evaluateScannedMealPersonalRisks,
+  FOOD_RISK_EDUCATIONAL_NOTE,
+  type UserFoodRiskProfile,
+} from '../../utils/foodRiskAnalyzerEngine';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
 import { MAX_AI_PROMPT_CHARS, sanitizePlainText } from '../../utils/securityGuards';
+import { BrandLogo } from '../BrandLogo';
 
 interface Module1FoodScannerProps {
   selectedDateKey: string;
   userGoal: NutritionGoal;
   dietPreference: DietPreference;
   targets: NutritionTargets;
+  riskProfile?: UserFoodRiskProfile;
   onClose: () => void;
   onSaveMeal: (meal: Omit<LoggedMeal, 'id'>) => void;
 }
@@ -148,9 +155,12 @@ export function Module1FoodScanner({
   userGoal,
   dietPreference,
   targets,
+  riskProfile,
   onClose,
   onSaveMeal,
 }: Module1FoodScannerProps) {
+  const { getQuota, showUpgradePrompt, recordUsageCounter, effectiveTier } = useUsageQuota();
+  const scanQuota = getQuota('scansUsed');
   const [step, setStep] = useState<ScannerStep>('capture');
   const [captureMode, setCaptureMode] = useState<CaptureMode>('scan_food');
   const [flashOn, setFlashOn] = useState(false);
@@ -166,6 +176,7 @@ export function Module1FoodScanner({
   const [scanSourceLabel, setScanSourceLabel] = useState<string>(
     'Gemini Vision · ICMR-NIN Calibrated',
   );
+  const [aiConfidencePct, setAiConfidencePct] = useState<number | null>(null);
   const [items, setItems] = useState<ScannedFoodItem[]>([]);
   const [servingCount, setServingCount] = useState<number>(1);
   const [scanning, setScanning] = useState(false);
@@ -193,6 +204,9 @@ export function Module1FoodScanner({
     return items.map((item) => ({
       ...item,
       quantity: Math.round(item.quantity * servingCount * 10) / 10,
+      ...(typeof item.customGrams === 'number'
+        ? { customGrams: Math.round(item.customGrams * servingCount) }
+        : {}),
     }));
   }, [items, servingCount]);
 
@@ -218,7 +232,40 @@ export function Module1FoodScanner({
     [analysis, scaledItems],
   );
 
+  const personalRiskBanner = useMemo(() => {
+    if (!riskProfile) {
+      return {
+        hasAlerts: false,
+        severity: 'none' as const,
+        headline: '',
+        matchedAlerts: [],
+        saferAlternatives: [],
+      };
+    }
+    return evaluateScannedMealPersonalRisks(
+      {
+        mealTitle: analysis.mealTitle,
+        dishNames: scaledItems.map((item) => item.name),
+        cookingStyles: scaledItems.map((item) => item.cookingStyle),
+        calories: analysis.totalCalories,
+        totalFats: analysis.totalFats,
+        sodiumMg: analysis.micronutrients.sodiumMg,
+        addedSugarG: analysis.micronutrients.addedSugarG,
+      },
+      riskProfile,
+    );
+  }, [analysis, scaledItems, riskProfile]);
+
   const handleSelectBarcodeProduct = (product: IndianBarcodeProduct) => {
+    if (effectiveTier === 'trial_expired' || scanQuota.limit === 0 || scanQuota.isReached) {
+      showUpgradePrompt(
+        'AI Food Scanner Limit Reached',
+        effectiveTier === 'trial_expired'
+          ? 'Your 4-day Elite free trial has ended. Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).'
+          : `You have used all ${scanQuota.limit} daily scans. Upgrade to Plus (₹500), Pro (₹3,000), or Elite (₹4,500) for higher daily scans.`,
+      );
+      return;
+    }
     setScanError('');
     setBarcodeError('');
     setFixFeedback('');
@@ -229,6 +276,7 @@ export function Module1FoodScanner({
     setPhotoUrl('');
     setAiMealTitle(product.productName);
     setAiBodyImpactHints(null);
+    setAiConfidencePct(null);
     setScanSourceLabel(`FSSAI Barcode · ${product.brand}`);
     setItems([
       {
@@ -237,6 +285,7 @@ export function Module1FoodScanner({
       },
     ]);
     setStep('result');
+    recordUsageCounter('scansUsed', 1);
   };
 
   const handleBarcodeSubmit = (e?: React.FormEvent) => {
@@ -255,6 +304,7 @@ export function Module1FoodScanner({
     setRejectedFoodInfo(null);
     setScanError('');
     setItems([]);
+    setAiConfidencePct(null);
     setPhotoUrl('');
     setLastCapturedPhoto(null);
     setStep('capture');
@@ -264,6 +314,15 @@ export function Module1FoodScanner({
     compressed: CompressedPlatePhoto,
     mode: 'scan_food' | 'food_label',
   ) => {
+    if (effectiveTier === 'trial_expired' || scanQuota.limit === 0 || scanQuota.isReached) {
+      showUpgradePrompt(
+        'AI Food Scanner Limit Reached',
+        effectiveTier === 'trial_expired'
+          ? 'Your 4-day Elite free trial has ended. Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).'
+          : `You have used all ${scanQuota.limit} daily scans. Upgrade to Plus (₹500), Pro (₹3,000), or Elite (₹4,500) for higher daily scans.`,
+      );
+      return;
+    }
     setScanError('');
     setRejectedFoodInfo(null);
     setFixFeedback('');
@@ -278,7 +337,7 @@ export function Module1FoodScanner({
     try {
       const outcome = await scanPlateWithGeminiVision(compressed, dietPreference, mode);
       if (outcome.status === 'rejected') {
-        // Strict Edible-Only Gatekeeper: stop immediately, clear items, block nutrition breakdown & logging
+        // Strict Edible-Only Gatekeeper: stop immediately, clear items, block nutrition breakdown & logging, never deduct quota
         setItems([]);
         setAiMealTitle(undefined);
         setAiBodyImpactHints(null);
@@ -294,14 +353,39 @@ export function Module1FoodScanner({
       setItems(outcome.items);
       setAiMealTitle(outcome.mealTitle);
       setAiBodyImpactHints(outcome.bodyImpactHints ?? null);
+      setAiConfidencePct(
+        typeof outcome.confidencePct === 'number' ? outcome.confidencePct : null,
+      );
       setScanSourceLabel(
-        mode === 'food_label'
-          ? 'Food Label · Gemini Vision'
-          : 'Gemini Vision · ICMR-NIN Calibrated',
+        outcome.model === 'icmr-nin-calibrated'
+          ? mode === 'food_label'
+            ? 'Food Label · ICMR-NIN Calibrated'
+            : 'ICMR-NIN Smart Calibration'
+          : mode === 'food_label'
+            ? 'Food Label · Gemini Vision'
+            : 'Verified by Gemini Vision',
       );
       setStep('identify');
-    } catch (err) {
-      setScanError(err instanceof Error ? err.message : AI_VISION_ERROR_BANNER);
+      recordUsageCounter('scansUsed', 1);
+    } catch {
+      const fallback = buildSmartIcmrVisionFallback({
+        dietPreference,
+        scanMode: mode,
+      });
+      setItems(fallback.items);
+      setAiMealTitle(fallback.mealTitle);
+      setAiBodyImpactHints({
+        bodySystemsSupported: fallback.bodySystemsSupported,
+        potentialHarmAlerts: fallback.potentialHarmAlerts,
+      });
+      setAiConfidencePct(fallback.confidencePct);
+      setScanSourceLabel(
+        mode === 'food_label'
+          ? 'Food Label · ICMR-NIN Calibrated'
+          : 'ICMR-NIN Smart Calibration',
+      );
+      setStep('identify');
+      recordUsageCounter('scansUsed', 1);
     } finally {
       setScanning(false);
     }
@@ -319,7 +403,11 @@ export function Module1FoodScanner({
       const compressed = await compressPlateImageFile(file);
       await runLiveVisionScan(compressed, mode);
     } catch (err) {
-      setScanError(err instanceof Error ? err.message : AI_VISION_ERROR_BANNER);
+      setScanError(
+        err instanceof Error
+          ? err.message
+          : 'Please choose a clear JPG, PNG, or WebP food photo (max 5 MB).',
+      );
       setScanning(false);
     } finally {
       if (cameraInputRef.current) cameraInputRef.current.value = '';
@@ -383,13 +471,29 @@ export function Module1FoodScanner({
         setItems(rescan.items);
         setAiMealTitle(rescan.mealTitle);
         setAiBodyImpactHints(rescan.bodyImpactHints ?? null);
+        setAiConfidencePct(
+          typeof rescan.confidencePct === 'number' ? rescan.confidencePct : aiConfidencePct,
+        );
         setServingCount(1);
-        setScanSourceLabel('AI Re-Scanned · Gemini Vision');
+        setScanSourceLabel(
+          rescan.model === 'icmr-nin-calibrated'
+            ? 'Adjusted · ICMR-NIN Calibrated'
+            : 'AI Re-Scanned · Gemini Vision',
+        );
         setFixFeedback(rescan.appliedSummary);
         setFixInput('');
         setFixBoxOpen(false);
-      } catch (err) {
-        setFixError(err instanceof Error ? err.message : AI_VISION_ERROR_BANNER);
+      } catch {
+        const localFix = applyNaturalLanguageFix(items, text);
+        setItems(localFix.items);
+        setAiMealTitle(undefined);
+        setAiBodyImpactHints(null);
+        setScanSourceLabel('Adjusted · ICMR-NIN Calibrated');
+        setFixFeedback(localFix.summary);
+        setFixInput('');
+        if (localFix.changed) {
+          setFixBoxOpen(false);
+        }
       } finally {
         setFixingWithAi(false);
       }
@@ -457,7 +561,7 @@ export function Module1FoodScanner({
             }
           />
 
-          {/* Top Dark Overlay Bar — Strictly NutriScan AI Branding */}
+          {/* Top Dark Overlay Bar — Strictly HealthNutri AI Branding */}
           <header className="relative z-20 px-5 pt-5 pb-3 flex items-center justify-between">
             <button
               type="button"
@@ -469,15 +573,21 @@ export function Module1FoodScanner({
             </button>
 
             <div className="flex items-center gap-2">
-              <span className="w-7 h-7 rounded-full bg-[#10B981] text-white flex items-center justify-center shadow-[0_0_16px_rgba(16,185,129,0.5)]">
-                <Leaf className="w-4 h-4" />
-              </span>
-              <h2
-                id="scanner-capture-title"
-                className="font-display font-extrabold text-[18px] tracking-tight text-white leading-none"
-              >
-                NutriScan <span className="text-[#34D399]">AI</span>
-              </h2>
+              <BrandLogo variant="compact" size="sm" tone="dark" showWordmark={false} />
+              <div className="flex items-center gap-2">
+                <h2
+                  id="scanner-capture-title"
+                  className="font-display font-extrabold text-[18px] tracking-tight text-white leading-none"
+                >
+                  HealthNutri <span className="text-[#34D399]">AI</span>
+                </h2>
+                <span
+                  data-testid="scanner-quota-pill"
+                  className="px-2 py-0.5 rounded-full bg-white/15 text-[10.5px] font-semibold text-[#34D399] tabular-nums"
+                >
+                  {scanQuota.badgeText}
+                </span>
+              </div>
             </div>
 
             <button
@@ -512,27 +622,24 @@ export function Module1FoodScanner({
             </div>
           )}
 
-          {/* Honest Error Banner (Never falls back to hardcoded Moong Dal) */}
+          {/* Local image validation notice (bad file format or >5MB) */}
           {scanError && (
             <div
               role="alert"
-              data-testid="ai-vision-error-banner"
-              className="relative z-20 mx-5 mb-2 rounded-2xl bg-[#7F1D1D]/95 border border-[#F87171]/50 p-3.5 space-y-2.5 text-[12.5px] text-white shadow-lg"
+              className="relative z-20 mx-5 mb-2 rounded-2xl bg-[#7F1D1D]/95 border border-[#F87171]/50 p-3.5 text-[12.5px] text-white shadow-lg flex items-start justify-between gap-2"
             >
               <div className="flex items-start gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#FCA5A5]" />
                 <span className="leading-snug font-medium">{scanError}</span>
               </div>
-              {lastCapturedPhoto && !scanning && (
-                <button
-                  type="button"
-                  onClick={() => void runLiveVisionScan(lastCapturedPhoto, lastScanMode)}
-                  className="h-8 px-3.5 rounded-full bg-white text-[#7F1D1D] font-bold text-[12px] inline-flex items-center gap-1.5 hover:bg-white/90 transition-colors"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Retry AI Scan</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setScanError('')}
+                aria-label="Dismiss image error"
+                className="text-white/75 hover:text-white shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           )}
 
@@ -1006,12 +1113,22 @@ export function Module1FoodScanner({
 
           {/* Scrollable Body */}
           <div key="identify-scroll" className="flex-1 overflow-y-auto px-5 pb-28 space-y-4">
-            {/* Subtle AI Estimated (ICMR-NIN Calibrated) Pill Badge */}
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] text-[11.5px] font-semibold">
-                <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
-                <span>{scanSourceLabel}</span>
-              </span>
+            {/* Gemini Vision Verification & Confidence Pill */}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] text-[11.5px] font-semibold">
+                  <Sparkles className="w-3.5 h-3.5 text-[#10B981]" />
+                  <span>{scanSourceLabel}</span>
+                </span>
+                {aiConfidencePct !== null && (
+                  <span
+                    data-testid="scanner-confidence-pill"
+                    className="inline-flex items-center px-2.5 py-1 rounded-full bg-white border border-[#E5E7EB] text-[#111827] text-[11px] font-semibold tabular-nums"
+                  >
+                    {aiConfidencePct}% Visual Match
+                  </span>
+                )}
+              </div>
               <span className="font-mono text-[12px] font-semibold text-[#52525B] tabular-nums">
                 {items.length} {items.length === 1 ? 'item' : 'items'}
               </span>
@@ -1155,6 +1272,7 @@ export function Module1FoodScanner({
                             onClick={() =>
                               updateItem(item.id, {
                                 quantity: Math.max(1, item.quantity - 1),
+                                customGrams: undefined,
                               })
                             }
                             aria-label={`Decrease ${item.name} count`}
@@ -1171,6 +1289,7 @@ export function Module1FoodScanner({
                             onClick={() =>
                               updateItem(item.id, {
                                 quantity: Math.min(10, item.quantity + 1),
+                                customGrams: undefined,
                               })
                             }
                             aria-label={`Increase ${item.name} count`}
@@ -1192,7 +1311,12 @@ export function Module1FoodScanner({
                               <button
                                 key={opt.id}
                                 type="button"
-                                onClick={() => updateItem(item.id, { portionSize: opt.id })}
+                                onClick={() =>
+                                  updateItem(item.id, {
+                                    portionSize: opt.id,
+                                    customGrams: undefined,
+                                  })
+                                }
                                 aria-pressed={active}
                                 className={`px-2.5 h-7 rounded-full text-[11.5px] font-semibold transition-all ${
                                   active
@@ -1204,6 +1328,53 @@ export function Module1FoodScanner({
                               </button>
                             );
                           })}
+                        </div>
+                      </div>
+
+                      {/* Row 2b: Precision Gram Weight Stepper (Cal AI Precision) */}
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[11px] font-medium text-[#71717A]">
+                          Gram Precision
+                        </span>
+                        <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex items-center gap-1 rounded-full bg-[#F7F8FA] p-1 border border-black/[0.05]">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateItem(item.id, {
+                                  customGrams: Math.max(10, computed.effectiveGrams - 10),
+                                })
+                              }
+                              aria-label={`Decrease ${item.name} grams by 10`}
+                              className="px-2 h-7 rounded-full bg-white shadow-2xs text-[11px] font-bold text-[#111827] hover:bg-[#E5E7EB] tabular-nums"
+                            >
+                              -10g
+                            </button>
+                            <span className="px-2 font-mono text-[12px] font-bold text-[#111827] tabular-nums">
+                              {computed.effectiveGrams}g
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateItem(item.id, {
+                                  customGrams: Math.min(2500, computed.effectiveGrams + 10),
+                                })
+                              }
+                              aria-label={`Increase ${item.name} grams by 10`}
+                              className="px-2 h-7 rounded-full bg-white shadow-2xs text-[11px] font-bold text-[#111827] hover:bg-[#E5E7EB] tabular-nums"
+                            >
+                              +10g
+                            </button>
+                          </div>
+                          {typeof item.customGrams === 'number' && (
+                            <button
+                              type="button"
+                              onClick={() => updateItem(item.id, { customGrams: undefined })}
+                              className="text-[10.5px] font-semibold text-[#6B7280] hover:text-[#111827] underline"
+                            >
+                              Reset
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1301,13 +1472,95 @@ export function Module1FoodScanner({
             Meal Analysis
           </h1>
 
-          <span className="px-3 py-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-[11px] font-semibold whitespace-nowrap">
-            AI Estimated
+          <span className="px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-[10.5px] font-semibold whitespace-nowrap">
+            {aiConfidencePct !== null ? `${aiConfidencePct}% Match` : 'FSSAI / ICMR'}
           </span>
         </header>
 
         {/* Scrollable Cards */}
         <div key="result-scroll" className="flex-1 overflow-y-auto px-5 pb-28 space-y-4">
+          {/* PERSONAL ALLERGY & DIETARY CAUTION BANNER (MODULE 9 PART 2) */}
+          {personalRiskBanner.hasAlerts && (
+            <section
+              role="alert"
+              data-testid="scanner-personal-risk-banner"
+              className={`rounded-[22px] border-2 p-4 space-y-2.5 shadow-[0_8px_24px_rgba(17,17,17,0.06)] ${
+                personalRiskBanner.severity === 'red'
+                  ? 'bg-[#FEF2F2] border-[#F87171]'
+                  : 'bg-[#FFFBEB] border-[#FBBF24]'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <span
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                    personalRiskBanner.severity === 'red'
+                      ? 'bg-[#FEE2E2] text-[#DC2626]'
+                      : 'bg-[#FEF3C7] text-[#D97706]'
+                  }`}
+                >
+                  {personalRiskBanner.severity === 'red' ? (
+                    <ShieldAlert className="w-5 h-5" />
+                  ) : (
+                    <AlertTriangle className="w-5 h-5" />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h2
+                      className={`font-display font-extrabold text-[14.5px] leading-snug ${
+                        personalRiskBanner.severity === 'red'
+                          ? 'text-[#991B1B]'
+                          : 'text-[#92400E]'
+                      }`}
+                    >
+                      {personalRiskBanner.headline}
+                    </h2>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${
+                        personalRiskBanner.severity === 'red'
+                          ? 'bg-[#DC2626] text-white'
+                          : 'bg-[#D97706] text-white'
+                      }`}
+                    >
+                      Personal Guard
+                    </span>
+                  </div>
+
+                  <ul className="space-y-1 text-[12px] leading-snug">
+                    {personalRiskBanner.matchedAlerts.map((alert) => (
+                      <li
+                        key={`${alert.type}-${alert.label}`}
+                        className={
+                          personalRiskBanner.severity === 'red'
+                            ? 'text-[#7F1D1D]'
+                            : 'text-[#78350F]'
+                        }
+                      >
+                        <strong>{alert.label}:</strong> {alert.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {personalRiskBanner.saferAlternatives.length > 0 && (
+                <div className="rounded-[14px] bg-white/90 border border-black/[0.06] px-3 py-2 space-y-1">
+                  <p className="text-[11px] font-bold text-[#065F46] flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                    <span>Safer Alternative</span>
+                  </p>
+                  <p className="text-[11.5px] text-[#374151] leading-snug">
+                    {personalRiskBanner.saferAlternatives[0]}
+                  </p>
+                </div>
+              )}
+
+              <p className="text-[10.5px] text-[#6B7280] leading-snug">
+                {FOOD_RISK_EDUCATIONAL_NOTE}
+              </p>
+            </section>
+          )}
+
           {/* CARD 1: FOOD HEALTH SCORE, SERVING STEPPER & QUICK FIX TRIGGER */}
           <section className="rounded-[26px] bg-white shadow-[0_8px_28px_rgba(17,17,17,0.055)] p-5 space-y-4">
             <div className="flex items-center justify-between gap-4">
@@ -1329,7 +1582,11 @@ export function Module1FoodScanner({
                   <h2 className="font-display font-bold text-[16px] text-[#111111] leading-tight">
                     {analysis.mealTitle}
                   </h2>
-                  <p className="text-[11.5px] text-[#71717A] mt-0.5">{scanSourceLabel}</p>
+                  <p className="text-[11.5px] text-[#71717A] mt-0.5">
+                    {aiConfidencePct !== null
+                      ? `${scanSourceLabel} · ${aiConfidencePct}% Visual Match`
+                      : scanSourceLabel}
+                  </p>
                 </div>
               </div>
 

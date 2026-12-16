@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Camera, Sparkles, Target } from 'lucide-react';
+import { BrandLogo } from '../BrandLogo';
 import {
   BRAND_VIDEO_SRC,
   getActiveShowcasePhaseIndex,
@@ -21,7 +22,6 @@ export function LuxuryWelcomeShowcase({
 }: LuxuryWelcomeShowcaseProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
-  const [logoError, setLogoError] = useState(false);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -122,24 +122,10 @@ export function LuxuryWelcomeShowcase({
       {/* Luxury Brand Header */}
       <header className="relative z-10 flex items-center justify-between pt-1">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-[12px] p-[1.5px] bg-gradient-to-br from-[#F3DF9A] via-[#D4AF37] to-[#7D631C] shadow-[0_6px_20px_rgba(212,175,55,0.22)]">
-            <div className="w-full h-full rounded-[10.5px] bg-[#061812] overflow-hidden flex items-center justify-center">
-              {!logoError ? (
-                <img
-                  src="/assets/aistudio/ai_wellness_thali_icon_b37679_d123742b.png"
-                  alt="NutriScan AI emblem"
-                  referrerPolicy="no-referrer"
-                  onError={() => setLogoError(true)}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <Sparkles className="w-4 h-4 text-[#D4AF37]" />
-              )}
-            </div>
-          </div>
+          <BrandLogo variant="header" size="sm" tone="gold" showWordmark={false} />
           <div className="leading-tight">
             <p className="font-display font-bold text-[16px] tracking-tight text-[#FAF6EE]">
-              NutriScan <span className="text-[#E6C86E]">AI</span>
+              HealthNutri <span className="text-[#E6C86E]">AI</span>
             </p>
             <p className="text-[10px] uppercase tracking-[0.2em] text-[#D4AF37]/80 font-medium">
               Indian Food Intelligence
@@ -185,7 +171,7 @@ export function LuxuryWelcomeShowcase({
                 onTimeUpdate={handleTimeUpdate}
                 onEnded={handleEnded}
                 onVolumeChange={handleVolumeChange}
-                aria-label="NutriScan AI Indian nutrition luxury showcase film"
+                aria-label="HealthNutri AI Indian nutrition luxury showcase film"
                 className="w-full h-full object-cover pointer-events-none select-none"
               />
 

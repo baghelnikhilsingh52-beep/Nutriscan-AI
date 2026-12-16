@@ -553,10 +553,10 @@ export function generateWeeklyAlarmsIcs(
   const lines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//NutriScan AI//7-Day Meal Planner Alarms//EN',
+    'PRODID:-//HealthNutri AI//7-Day Meal Planner Alarms//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    `X-WR-CALNAME:${escapeIcsText(`NutriScan AI Meal Alarms — ${userName}`)}`,
+    `X-WR-CALNAME:${escapeIcsText(`HealthNutri AI Meal Alarms — ${userName}`)}`,
   ];
 
   const dtStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -597,11 +597,11 @@ export function generateWeeklyAlarmsIcs(
         slot.time24,
       )}) — ${slot.dishName} (${slot.portionNote}, ${slot.calories} kcal, P ${slot.protein}g / C ${
         slot.carbs
-      }g / F ${slot.fats}g). Planned in NutriScan AI.`;
+      }g / F ${slot.fats}g). Planned in HealthNutri AI.`;
 
       lines.push(
         'BEGIN:VEVENT',
-        `UID:nutriscan-${dayKey}-${slot.slotId}@nutriscan.ai`,
+        `UID:healthnutri-${dayKey}-${slot.slotId}@healthnutri.ai`,
         `DTSTAMP:${dtStamp}`,
         `DTSTART:${dtStart}`,
         `DTEND:${dtEnd}`,

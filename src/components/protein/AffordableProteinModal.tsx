@@ -129,7 +129,7 @@ function ProteinFoodThumb({ item }: { item: AffordableProteinItem }) {
         <img
           src={item.photoUrl}
           alt={item.name}
-          loading="eager"
+          loading="lazy"
           referrerPolicy="no-referrer"
           onLoad={() => setRemoteLoaded(true)}
           onError={() => setRemoteFailed(true)}
@@ -806,7 +806,7 @@ export function AffordableProteinModal({
                               data-testid={`protein-source-${row.item.id}`}
                               className="truncate text-[#047857] font-semibold"
                             >
-                              Community · {row.contributorCount}{' '}
+                              Community Verified Price · {row.contributorCount}{' '}
                               {row.contributorCount === 1 ? 'update' : 'updates'}
                             </span>
                           </>
@@ -817,11 +817,11 @@ export function AffordableProteinModal({
                               data-testid={`protein-source-${row.item.id}`}
                               className="truncate text-[#047857] font-semibold"
                             >
-                              Market Rate · {selectedCity.city}
+                              Source: Live Google Search + Gemini · {selectedCity.city}
                             </span>
                           </>
                         ) : (
-                          <span className="truncate">ICMR-NIN · Retail Baseline</span>
+                          <span className="truncate">Source: ICMR-NIN Base</span>
                         )}
                       </div>
 

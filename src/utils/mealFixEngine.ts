@@ -2,7 +2,7 @@ import {
   ICMR_INDIAN_FOOD_CATALOG,
   type CookingStyle,
   type ScannedFoodItem,
-} from './icmrNutritionEngine';
+} from './icmrNutritionEngine.ts';
 
 export interface PackagedBarcodeProduct {
   barcode: string;

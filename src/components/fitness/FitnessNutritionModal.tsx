@@ -62,6 +62,7 @@ import {
 import { ALL_INDIA_CITIES } from '../../utils/foodEncyclopediaEngine';
 import { DIET_LABELS } from '../../utils/nutritionEngine';
 import { SmartBuyListModal } from '../encyclopedia/SmartBuyListModal';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
 
 interface FitnessNutritionModalProps {
   account: UserAccount;
@@ -144,6 +145,8 @@ export function FitnessNutritionModal({
   onClose,
   onActivityChanged,
 }: FitnessNutritionModalProps) {
+  const { getQuota, tryConsumeCounter } = useUsageQuota();
+  const fitnessQuota = getQuota('fitnessChecksUsed');
   const [selectedActivityId, setSelectedActivityId] = useState<FitnessActivityId>(() =>
     getSavedFitnessActivityForUser(account.id, account.onboarding),
   );
@@ -228,9 +231,12 @@ export function FitnessNutritionModal({
   };
 
   const handleSelectActivity = (id: FitnessActivityId) => {
-    setSelectedActivityId(id);
-    saveFitnessActivityForUser(account.id, id);
-    onActivityChanged?.(id);
+    if (id === selectedActivityId) return;
+    tryConsumeCounter('fitnessChecksUsed', 'Fitness & Activity Check', () => {
+      setSelectedActivityId(id);
+      saveFitnessActivityForUser(account.id, id);
+      onActivityChanged?.(id);
+    });
   };
 
   const handleQuickBuy = (foodId: string, fallbackName: string) => {
@@ -299,13 +305,21 @@ export function FitnessNutritionModal({
             aria-label="Select your activity profile"
             className="bg-white rounded-[22px] border border-[#E5E7EB] p-4 space-y-3"
           >
-            <div className="space-y-0.5">
-              <h2 className="font-display font-bold text-[15.5px] text-[#111827]">
-                Choose Your Activity Profile
-              </h2>
-              <p className="text-[12px] text-[#6B7280]">
-                10 Indian fitness profiles · Tailored to {DIET_LABELS[dietPref]}
-              </p>
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5 min-w-0">
+                <h2 className="font-display font-bold text-[15.5px] text-[#111827]">
+                  Choose Your Activity Profile
+                </h2>
+                <p className="text-[12px] text-[#6B7280]">
+                  10 Indian fitness profiles · Tailored to {DIET_LABELS[dietPref]}
+                </p>
+              </div>
+              <span
+                data-testid="fitness-quota-pill"
+                className="px-2.5 py-1 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[10.5px] font-semibold text-[#374151] tabular-nums shrink-0"
+              >
+                {fitnessQuota.badgeText}
+              </span>
             </div>
 
             <div

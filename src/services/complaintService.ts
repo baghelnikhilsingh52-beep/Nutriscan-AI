@@ -77,7 +77,7 @@ export async function submitAppComplaint(input: {
     attachmentNote: sanitizePlainText(input.attachmentNote, 300) || undefined,
     screenshotName: sanitizePlainText(input.screenshotName, 120) || undefined,
     screenshotDataUrl: input.screenshotDataUrl,
-    userName: sanitizePlainText(input.account.fullName, 120) || 'NutriScan Member',
+    userName: sanitizePlainText(input.account.fullName, 120) || 'HealthNutri Member',
     userEmail: input.account.email.trim().toLowerCase().slice(0, 180),
     userMobile: input.account.mobileNumber.trim().slice(0, 20),
     activePlan,

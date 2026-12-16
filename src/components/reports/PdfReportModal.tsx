@@ -1,9 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarCheck,
   CheckCircle2,
   Download,
-  FileText,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -14,6 +13,7 @@ import {
   downloadFoodReportPdf,
   type PdfReportRange,
 } from '../../utils/pdfReportGenerator';
+import { BrandLogo, loadBrandLogoDataUrl } from '../BrandLogo';
 
 interface PdfReportModalProps {
   account: UserAccount;
@@ -37,6 +37,17 @@ export function PdfReportModal({
   const [range, setRange] = useState<PdfReportRange>('7d');
   const [includeWeeklyPlan, setIncludeWeeklyPlan] = useState(defaultIncludeWeeklyPlan);
   const [downloadedFile, setDownloadedFile] = useState<string | null>(null);
+  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadBrandLogoDataUrl().then((url) => {
+      if (active && url) setLogoDataUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const allIntakes = useMemo(() => getAllDailyIntakesForUser(account.id), [account.id]);
 
@@ -49,10 +60,12 @@ export function PdfReportModal({
     [account, allIntakes, weeklyPlan, range, includeWeeklyPlan],
   );
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
+    const resolvedLogo = logoDataUrl ?? (await loadBrandLogoDataUrl());
     const result = downloadFoodReportPdf(account, allIntakes, weeklyPlan, {
       range,
       includeWeeklyPlan,
+      logoDataUrl: resolvedLogo,
     });
     setDownloadedFile(result.fileName);
   };
@@ -68,9 +81,7 @@ export function PdfReportModal({
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] flex items-center justify-center shrink-0">
-              <FileText className="w-5 h-5" />
-            </span>
+            <BrandLogo variant="compact" size="md" showWordmark={false} />
             <div className="min-w-0">
               <h2
                 id="pdf-report-modal-title"
@@ -79,7 +90,7 @@ export function PdfReportModal({
                 Khane Ki Report (PDF)
               </h2>
               <p className="text-[12px] text-[#71717A]">
-                Structured Food Log &amp; Weekly Diet Plan
+                HealthNutri AI · Food Log &amp; Weekly Plan
               </p>
             </div>
           </div>

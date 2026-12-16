@@ -39,7 +39,7 @@ export class ErrorBoundary extends Component<Props, State> {
               onClick={() => window.location.reload()}
               className="w-full h-12 rounded-full bg-[#18181B] text-white font-semibold text-sm hover:opacity-90 transition-opacity"
             >
-              Reload NutriScan AI
+              Reload HealthNutri AI
             </button>
           </div>
         </div>

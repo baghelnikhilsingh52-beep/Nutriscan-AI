@@ -5,6 +5,7 @@ import {
   Clock,
   Flame,
   HeartPulse,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -13,11 +14,16 @@ import {
 } from 'lucide-react';
 import type { LoggedMeal } from '../../types/nutriscan';
 import { SCANNER_MEDICAL_SAFETY_NOTE } from '../../utils/bodyImpactEngine';
+import {
+  evaluateScannedMealPersonalRisks,
+  type UserFoodRiskProfile,
+} from '../../utils/foodRiskAnalyzerEngine';
 import { resolveFoodTimingForScannedMeal } from '../../utils/foodTimingEngine';
 
 interface MealAnalysisModalProps {
   meal: LoggedMeal;
   userCity: string;
+  riskProfile?: UserFoodRiskProfile;
   onClose: () => void;
   onDelete: (mealId: string) => void;
 }
@@ -25,6 +31,7 @@ interface MealAnalysisModalProps {
 export function MealAnalysisModal({
   meal,
   userCity,
+  riskProfile,
   onClose,
   onDelete,
 }: MealAnalysisModalProps) {
@@ -37,6 +44,21 @@ export function MealAnalysisModal({
     sodiumMg: meal.micronutrients.sodiumMg,
     totalCalories: meal.calories,
   });
+
+  const personalRiskBanner = riskProfile
+    ? evaluateScannedMealPersonalRisks(
+        {
+          mealTitle: meal.name,
+          dishNames:
+            meal.items.length > 0 ? meal.items.map((i) => i.name) : meal.dishNames,
+          calories: meal.calories,
+          totalFats: meal.fats,
+          sodiumMg: meal.micronutrients.sodiumMg,
+          addedSugarG: meal.micronutrients.addedSugarG,
+        },
+        riskProfile,
+      )
+    : null;
 
   const scoreColor =
     meal.healthScore >= 8.5
@@ -95,6 +117,51 @@ export function MealAnalysisModal({
 
         {/* Scrollable analysis body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* Personal Allergy & Dietary Caution Banner */}
+          {personalRiskBanner?.hasAlerts && (
+            <div
+              role="alert"
+              data-testid="meal-modal-personal-risk-banner"
+              className={`rounded-[20px] border-2 p-3.5 space-y-2 ${
+                personalRiskBanner.severity === 'red'
+                  ? 'bg-[#FEF2F2] border-[#F87171]'
+                  : 'bg-[#FFFBEB] border-[#FBBF24]'
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                {personalRiskBanner.severity === 'red' ? (
+                  <ShieldAlert className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0 space-y-1">
+                  <p
+                    className={`font-display font-bold text-[13.5px] leading-snug ${
+                      personalRiskBanner.severity === 'red' ? 'text-[#991B1B]' : 'text-[#92400E]'
+                    }`}
+                  >
+                    {personalRiskBanner.headline}
+                  </p>
+                  {personalRiskBanner.matchedAlerts.map((alert) => (
+                    <p
+                      key={`${alert.type}-${alert.label}`}
+                      className={`text-[12px] leading-snug ${
+                        personalRiskBanner.severity === 'red' ? 'text-[#7F1D1D]' : 'text-[#78350F]'
+                      }`}
+                    >
+                      <strong>{alert.label}:</strong> {alert.reason}
+                    </p>
+                  ))}
+                  {personalRiskBanner.saferAlternatives[0] && (
+                    <p className="text-[11.5px] text-[#065F46] bg-white/90 rounded-xl px-2.5 py-1.5 border border-black/[0.05]">
+                      <strong>Safer swap:</strong> {personalRiskBanner.saferAlternatives[0]}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Health Score & Total Calories */}
           <div className="flex items-center justify-between gap-3 rounded-[20px] bg-[#F7F8FA] p-4">
             <div>

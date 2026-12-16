@@ -4,7 +4,7 @@ import {
   type LocalShopItem,
 } from '../utils/localShopConnector';
 
-const LOCAL_SHOPS_CACHE_KEY = 'nutriscan_local_shops_cache_v1';
+const LOCAL_SHOPS_CACHE_KEY = 'nutriscan_local_shops_cache_v2';
 
 interface CachedCityShops {
   shops: LocalShopItem[];

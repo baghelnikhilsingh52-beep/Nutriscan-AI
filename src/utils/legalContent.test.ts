@@ -45,7 +45,7 @@ test('EN legal content contains exact required medical no-cure disclaimer and co
   // 2. Strict Medical & No-Cure Disclaimer
   assert.ok(
     enText.includes(
-      'NutriScan AI is strictly a daily nutrition and wellness awareness companion. This app is NOT built for medicines, medical advice, diagnosis, or curing/treating any disease or medical condition. Always consult a qualified doctor or healthcare professional for medical advice, prescriptions, or disease management.',
+      'HealthNutri AI is strictly a daily nutrition and wellness awareness companion. This app is NOT built for medicines, medical advice, diagnosis, or curing/treating any disease or medical condition. Always consult a qualified doctor or healthcare professional for medical advice, prescriptions, or disease management.',
     ),
   );
 
@@ -60,7 +60,7 @@ test('EN legal content contains exact required medical no-cure disclaimer and co
   assert.match(enText, /Delete Account & Data/);
 
   // 5. Subscription, Free Trial, Cashfree Payments & INR Pricing
-  assert.match(enText, /7-day free trial/i);
+  assert.match(enText, /4-day Elite free trial/i);
   assert.match(enText, /₹300\/month/);
   assert.match(enText, /₹3,000\/year/);
   assert.match(enText, /₹500\/month/);
@@ -76,7 +76,7 @@ test('EN legal content contains exact required medical no-cure disclaimer and co
 
 test('HI legal content covers Hindi medical disclaimer, Cashfree pricing, ICMR-NIN, DPDP Act, and support email', () => {
   const hiText = flattenBundleText('HI');
-  assert.match(hiText, /NutriScan AI/);
+  assert.match(hiText, /HealthNutri AI/);
   assert.match(hiText, /दवाइयों/);
   assert.match(hiText, /डॉक्टर/);
   assert.match(hiText, /ICMR-NIN/);

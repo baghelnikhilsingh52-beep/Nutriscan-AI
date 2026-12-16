@@ -119,9 +119,9 @@ export function showMealBrowserNotification(
   if (typeof window === 'undefined' || typeof Notification === 'undefined') return;
   if (Notification.permission !== 'granted') return;
   try {
-    new Notification(`NutriScan AI · ${slotLabel} (${timeLabel})`, {
+    new Notification(`HealthNutri AI · ${slotLabel} (${timeLabel})`, {
       body: `Khana khane ka time ho gaya! Time for: ${dishName}`,
-      tag: `nutriscan-meal-${slotLabel}`,
+      tag: `healthnutri-meal-${slotLabel}`,
     });
   } catch {
     // Ignore notification errors in sandboxed iframes

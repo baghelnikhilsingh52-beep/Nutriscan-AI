@@ -6,7 +6,10 @@ import {
   CalendarClock,
   Camera,
   CheckCircle2,
+  ChefHat,
   ChevronRight,
+  Cloud,
+  CloudOff,
   Crown,
   CupSoda,
   Download,
@@ -16,7 +19,9 @@ import {
   HeartPulse,
   Home,
   IndianRupee,
+  MapPin,
   Plus,
+  ShieldAlert,
   Sparkles,
   Users,
   Utensils,
@@ -35,6 +40,7 @@ import {
 import {
   getSavedFitnessActivityForUser,
 } from '../../services/fitnessActivityService';
+import { loadLocalFoodRiskProfile } from '../../services/foodRiskProfileService';
 import {
   getHabitLogForDate,
 } from '../../services/habitTrackerService';
@@ -47,25 +53,42 @@ import {
   hydrateWeeklyMealPlanFromCloud,
   saveWeeklyMealPlanForUser,
 } from '../../services/mealPlannerService';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from '../../services/firebase';
 import {
   adjustManualSugarForUser,
   deleteMealForUser,
   getDailyIntake,
-  getDateKey,
   getLoggedDateKeysForUser,
+  hydrateCloudMealLogsForUser,
   logMealForUser,
   updateWaterGlassesForUser,
 } from '../../services/userRegistry';
+import {
+  ensureAnalyticsWindowStarted,
+  ensureMicronutrientsWindowStarted,
+  formatLocalDateKey as getIstUsageDateKey,
+  getDailyUsageRecord,
+  hydrateDailyUsageFromCloud,
+  recordModuleUsage,
+  resetTodayUsageForTesting,
+  setModuleUsageCount,
+  simulateExpiredTimersForTesting,
+} from '../../services/userUsageService';
 import type {
   DailyIntake,
   DashboardTab,
   FeedbackRating,
   LoggedMeal,
+  PaidPlanId,
   PlannedMealSlot,
   TriggeredMealAlarm,
+  UsageCounterKey,
   UserAccount,
+  UserUsageRecord,
   WeeklyMealPlanState,
 } from '../../types/nutriscan';
+import { getCounterRemaining } from '../../utils/usageLimitsEngine';
 import {
   buildTueToMonWeek,
   computeStreakCount,
@@ -87,6 +110,7 @@ import {
   plannedSlotToLoggedMeal,
   type SnoozedAlarmRecord,
 } from '../../utils/mealPlannerEngine';
+import { UsageQuotaProvider } from '../../contexts/UsageQuotaContext';
 import { BrandLogo } from '../BrandLogo';
 import { BodyNutritionModal } from '../body/BodyNutritionModal';
 import { Module2AiCoachModal } from '../coach/Module2AiCoachModal';
@@ -96,10 +120,14 @@ import { FeedbackModal } from '../feedback/FeedbackModal';
 import { FitnessNutritionModal } from '../fitness/FitnessNutritionModal';
 import { HomeHolisticCheckInCard } from '../fitness/HomeHolisticCheckInCard';
 import { ChaiSnacksHabitModal } from '../habits/ChaiSnacksHabitModal';
+import { AiKitchenAssistantModal } from '../kitchen/AiKitchenAssistantModal';
+import { NutritionMapModal } from '../maps/NutritionMapModal';
 import { MealAlarmOverlay } from '../planner/MealAlarmOverlay';
 import { MealPlannerModal } from '../planner/MealPlannerModal';
 import { AffordableProteinModal } from '../protein/AffordableProteinModal';
+import { FoodRiskAnalyzerModal } from '../risks/FoodRiskAnalyzerModal';
 import { getFitnessActivityById, type FitnessActivityId } from '../../utils/fitnessNutritionEngine';
+import { type UserFoodRiskProfile } from '../../utils/foodRiskAnalyzerEngine';
 import { GRAMS_PER_SUGAR_TSP, type DailyHabitLog } from '../../utils/habitTrackerEngine';
 import type { HolisticHabitId } from '../../utils/holisticSyncEngine';
 import { PdfReportModal } from '../reports/PdfReportModal';
@@ -114,6 +142,7 @@ interface MainDashboardProps {
   account: UserAccount;
   onAccountUpdated: (updated: UserAccount) => void;
   onOpenPricing: () => void;
+  onSwitchAdminPlan: (planId: PaidPlanId) => Promise<void>;
   onToggleTrialExpiry: () => Promise<void>;
   onLogout: () => Promise<void>;
   onDeleteAccount: () => Promise<void>;
@@ -144,6 +173,7 @@ function MealThumb({
     <img
       src={src}
       alt={alt}
+      loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`${sizeClass} object-cover shrink-0 bg-[#F3F4F6]`}
@@ -155,6 +185,7 @@ export function MainDashboard({
   account,
   onAccountUpdated,
   onOpenPricing,
+  onSwitchAdminPlan,
   onToggleTrialExpiry,
   onLogout,
   onDeleteAccount,
@@ -162,16 +193,24 @@ export function MainDashboard({
   const [activeTab, setActiveTab] = useState<DashboardTab>('home');
   const [dataRevision, setDataRevision] = useState(0);
   const today = useMemo(() => new Date(), []);
+  const todayKey = useMemo(() => getIstUsageDateKey(today), [today]);
 
   // 7-day Tue -> Mon horizontal calendar strip matching reference screenshot
   const weekDays = useMemo(() => buildTueToMonWeek(today), [today]);
 
-  const [selectedDateKey, setSelectedDateKey] = useState<string>(getDateKey(today));
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
   const [intake, setIntake] = useState<DailyIntake>(() =>
-    getDailyIntake(account.id, getDateKey(today)),
+    getDailyIntake(account.id, todayKey),
   );
   const [loggedDateKeys, setLoggedDateKeys] = useState<Set<string>>(() =>
     getLoggedDateKeysForUser(account.id),
+  );
+  const [dailyUsage, setDailyUsage] = useState<UserUsageRecord>(() =>
+    getDailyUsageRecord(account.id, todayKey),
+  );
+  const [usageWindowNowMs, setUsageWindowNowMs] = useState<number>(() => Date.now());
+  const [cloudSynced, setCloudSynced] = useState<boolean>(() =>
+    Boolean(auth.currentUser?.emailVerified),
   );
 
   // Interactive modals & sheets
@@ -185,14 +224,21 @@ export function MainDashboard({
   const [affordableProteinOpen, setAffordableProteinOpen] = useState(false);
   const [fitnessNutritionOpen, setFitnessNutritionOpen] = useState(false);
   const [habitTrackerOpen, setHabitTrackerOpen] = useState(false);
+  const [aiKitchenOpen, setAiKitchenOpen] = useState(false);
+  const [foodRisksOpen, setFoodRisksOpen] = useState(false);
+  const [mapModalOpen, setMapModalOpen] = useState(false);
+  const [foodRisksInitialTab, setFoodRisksInitialTab] = useState<'matrix' | 'guards'>('matrix');
+  const [foodRiskProfile, setFoodRiskProfile] = useState<UserFoodRiskProfile>(() =>
+    loadLocalFoodRiskProfile(account),
+  );
   const [todayHabitLog, setTodayHabitLog] = useState<DailyHabitLog>(() =>
-    getHabitLogForDate(account.id, getDateKey(today)),
+    getHabitLogForDate(account.id, todayKey),
   );
   const [activeFitnessActivityId, setActiveFitnessActivityId] = useState<FitnessActivityId>(() =>
     getSavedFitnessActivityForUser(account.id, account.onboarding),
   );
   const [holisticHabits, setHolisticHabits] = useState<HolisticHabitId[]>(() =>
-    getHolisticCheckInsForDate(account.id, getDateKey(today)),
+    getHolisticCheckInsForDate(account.id, todayKey),
   );
   const [complaintModalOpen, setComplaintModalOpen] = useState(false);
   const [complaintRevision, setComplaintRevision] = useState(0);
@@ -221,7 +267,21 @@ export function MainDashboard({
   activeAlarmRef.current = activeAlarm;
 
   useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setCloudSynced(Boolean(firebaseUser?.emailVerified));
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
+    void hydrateCloudMealLogsForUser(account.id).then((changed) => {
+      if (!cancelled && changed) {
+        setIntake(getDailyIntake(account.id, selectedDateKey));
+        setLoggedDateKeys(getLoggedDateKeysForUser(account.id));
+        setDataRevision((r) => r + 1);
+      }
+    });
     void hydrateWeeklyMealPlanFromCloud(account.id, account.onboarding.dietPreference).then(
       (hydrated) => {
         if (!cancelled) setWeeklyPlan(hydrated);
@@ -230,7 +290,22 @@ export function MainDashboard({
     return () => {
       cancelled = true;
     };
-  }, [account.id, account.onboarding.dietPreference]);
+  }, [account.id, account.onboarding.dietPreference, selectedDateKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setDailyUsage(getDailyUsageRecord(account.id, todayKey));
+    void hydrateDailyUsageFromCloud(account.id, todayKey).then((hydrated) => {
+      if (!cancelled) setDailyUsage(hydrated);
+    });
+    const timer = window.setInterval(() => {
+      setUsageWindowNowMs(Date.now());
+    }, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [account.id, todayKey]);
 
   const triggerRingingAlarm = useCallback((alarm: TriggeredMealAlarm) => {
     setActiveAlarm(alarm);
@@ -310,32 +385,121 @@ export function MainDashboard({
     setHolisticHabits(next);
   };
 
+  const handleRecordUsage = useCallback(
+    (key: UsageCounterKey, amount = 1) => {
+      const updated = recordModuleUsage(account.id, key, amount, todayKey);
+      setDailyUsage(updated);
+    },
+    [account.id, todayKey],
+  );
+
+  const handleSetUsageCount = useCallback(
+    (key: UsageCounterKey, count: number) => {
+      const updated = setModuleUsageCount(account.id, key, count, todayKey);
+      setDailyUsage((prev) => (prev[key] === updated[key] ? prev : updated));
+    },
+    [account.id, todayKey],
+  );
+
+  const handleMicronutrientsViewed = useCallback(() => {
+    const updated = ensureMicronutrientsWindowStarted(account.id, todayKey);
+    setDailyUsage((prev) =>
+      prev.micronutrientsFirstOpenedAt === updated.micronutrientsFirstOpenedAt ? prev : updated,
+    );
+  }, [account.id, todayKey]);
+
+  const handleAnalyticsViewed = useCallback(() => {
+    const updated = ensureAnalyticsWindowStarted(account.id, todayKey);
+    setDailyUsage((prev) =>
+      prev.analyticsFirstOpenedAt === updated.analyticsFirstOpenedAt ? prev : updated,
+    );
+  }, [account.id, todayKey]);
+
+  const handleSimulateTimerBlur = useCallback(() => {
+    const updated = simulateExpiredTimersForTesting(account.id, todayKey);
+    setDailyUsage(updated);
+    setUsageWindowNowMs(Date.now());
+  }, [account.id, todayKey]);
+
+  const handleResetUsageTimers = useCallback(() => {
+    const updated = resetTodayUsageForTesting(account.id, todayKey);
+    setDailyUsage(updated);
+    setUsageWindowNowMs(Date.now());
+  }, [account.id, todayKey]);
+
+  const handleProgressPhotoCountChanged = useCallback(
+    (count: number) => {
+      handleSetUsageCount('progressPhotosCount', count);
+    },
+    [handleSetUsageCount],
+  );
+
+  const handleGroupsCountChanged = useCallback(
+    (count: number) => {
+      handleSetUsageCount('groupsJoinedCount', count);
+    },
+    [handleSetUsageCount],
+  );
+
+  const showUpgradePrompt = useCallback((title: string, reason: string) => {
+    setUpgradePrompt({ title, reason });
+  }, []);
+
   const tryOpenFeature = (feature: FeatureKey, featureTitle: string, onAllowed: () => void) => {
-    const access = checkFeatureAccess(account.subscription, feature, intake.scansUsed);
+    const scansCount = dailyUsage.scansUsed;
+    const access = checkFeatureAccess(account.subscription, feature, scansCount);
     if (!access.allowed) {
       setUpgradePrompt({
         title: featureTitle,
         reason:
           access.reason ??
-          'Upgrade to NutriScan Basic or Pro to unlock this intelligence feature.',
+          'Upgrade to Plus (₹500), Pro (₹3,000), or Elite (₹4,500) to unlock higher daily limits.',
       });
       return;
     }
     onAllowed();
   };
 
-  const handleSaveScannedMeal = (meal: Omit<LoggedMeal, 'id'>) => {
-    const access = checkFeatureAccess(account.subscription, 'ai_food_scanner', intake.scansUsed);
-    if (!access.allowed) {
-      setScannerSheetOpen(false);
-      setUpgradePrompt({
-        title: 'AI Food Scanner Limit Reached',
-        reason: access.reason ?? 'Upgrade to NutriScan Pro for unlimited daily food scans.',
-      });
-      return;
-    }
+  const tryConsumeCounter = useCallback(
+    (
+      key: UsageCounterKey,
+      featureTitle: string,
+      onAllowed: () => void,
+      incrementBy = 1,
+    ) => {
+      if (effectiveTier === 'trial_expired') {
+        setUpgradePrompt({
+          title: featureTitle,
+          reason:
+            'Your 4-day Elite free trial has ended. Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).',
+        });
+        return;
+      }
+      const quota = getCounterRemaining(dailyUsage, effectiveTier, key);
+      if (quota.limit === 0) {
+        setUpgradePrompt({
+          title: featureTitle,
+          reason: `${featureTitle} is included starting on Plus (₹500/mo), Pro (₹3,000/yr), and Elite (₹4,500/yr).`,
+        });
+        return;
+      }
+      if (quota.isReached) {
+        setUpgradePrompt({
+          title: `${featureTitle} Limit Reached`,
+          reason: `You have used all ${quota.limit} on your current plan today. Upgrade to Plus, Pro, or Elite for higher or unlimited access.`,
+        });
+        return;
+      }
+      if (incrementBy > 0) {
+        handleRecordUsage(key, incrementBy);
+      }
+      onAllowed();
+    },
+    [dailyUsage, effectiveTier, handleRecordUsage],
+  );
 
-    const next = logMealForUser(account.id, selectedDateKey, meal, true);
+  const handleSaveScannedMeal = (meal: Omit<LoggedMeal, 'id'>) => {
+    const next = logMealForUser(account.id, selectedDateKey, meal, false);
     setIntake(next);
     refreshLoggedDates();
     setScannerSheetOpen(false);
@@ -371,6 +535,99 @@ export function MainDashboard({
     tryOpenFeature('ai_food_scanner', 'AI Food Scanner', () => setScannerSheetOpen(true));
   };
 
+  const openAiCoachWithQuota = (initialQuestion: string | null = null) => {
+    setQuickMenuOpen(false);
+    if (initialQuestion?.trim()) {
+      tryConsumeCounter(
+        'aiQuestionsUsed',
+        'Personal AI Nutrition Assistant',
+        () => {
+          setAiCoachInitialQuestion(initialQuestion);
+          setAiCoachOpen(true);
+        },
+        0,
+      );
+      return;
+    }
+    if (effectiveTier === 'trial_expired') {
+      showUpgradePrompt(
+        'Personal AI Nutrition Assistant',
+        'Your 4-day Elite free trial has ended. Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).',
+      );
+      return;
+    }
+    setAiCoachInitialQuestion(null);
+    setAiCoachOpen(true);
+  };
+
+  const openEncyclopediaWithQuota = () => {
+    setQuickMenuOpen(false);
+    if (effectiveTier === 'trial_expired') {
+      showUpgradePrompt(
+        'Food Encyclopedia (A–Z)',
+        'Your 4-day Elite free trial has ended. Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).',
+      );
+      return;
+    }
+    setEncyclopediaOpen(true);
+  };
+
+  const openBodyImpactWithQuota = () => {
+    setQuickMenuOpen(false);
+    if (effectiveTier === 'trial_expired') {
+      showUpgradePrompt(
+        'Body Impact (A–P)',
+        'Your 4-day Elite free trial has ended. Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).',
+      );
+      return;
+    }
+    setBodyNutritionOpen(true);
+  };
+
+  const openAffordableProteinWithQuota = () => {
+    setQuickMenuOpen(false);
+    if (effectiveTier === 'trial_expired') {
+      showUpgradePrompt(
+        'Affordable Protein & Price ₹',
+        'Your 4-day Elite free trial has ended. Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).',
+      );
+      return;
+    }
+    setAffordableProteinOpen(true);
+  };
+
+  const openFitnessWithQuota = () => {
+    setQuickMenuOpen(false);
+    tryConsumeCounter(
+      'fitnessChecksUsed',
+      'Fitness & Activity Nutrition',
+      () => {
+        setFitnessNutritionOpen(true);
+      },
+      0,
+    );
+  };
+
+  const openAiKitchenWithQuota = () => {
+    setQuickMenuOpen(false);
+    tryConsumeCounter(
+      'aiKitchenUsed',
+      'AI Kitchen & Smart Grocery',
+      () => {
+        setAiKitchenOpen(true);
+      },
+      0,
+    );
+  };
+
+  const openPdfReportWithQuota = (includePlan = true) => {
+    setQuickMenuOpen(false);
+    tryConsumeCounter('reportsUsed', 'Food Report (PDF)', () => {
+      setPdfDefaultIncludePlan(includePlan);
+      setPdfReportOpen(true);
+    });
+  };
+
   const handleWeeklyPlanChange = (nextPlan: WeeklyMealPlanState) => {
     const saved = saveWeeklyMealPlanForUser(account.id, nextPlan);
     setWeeklyPlan(saved);
@@ -381,6 +638,7 @@ export function MainDashboard({
     if (dateKey === selectedDateKey) {
       setIntake(next);
     }
+    handleRecordUsage('mealSlotsUsed', 1);
     refreshLoggedDates();
   };
 
@@ -469,30 +727,78 @@ export function MainDashboard({
     );
   }, [todayPlannerSlots]);
 
+  const quotaContextValue = useMemo(
+    () => ({
+      dailyUsage,
+      effectiveTier,
+      tryConsumeCounter,
+      recordUsageCounter: handleRecordUsage,
+      showUpgradePrompt,
+      setUsageCount: handleSetUsageCount,
+      openPricing: onOpenPricing,
+    }),
+    [
+      dailyUsage,
+      effectiveTier,
+      tryConsumeCounter,
+      handleRecordUsage,
+      showUpgradePrompt,
+      handleSetUsageCount,
+      onOpenPricing,
+    ],
+  );
+
   return (
+    <UsageQuotaProvider value={quotaContextValue}>
     <div className="min-h-screen flex flex-col">
-      {/* Top Header — Brand logo + NutriScan AI on left, interactive Streak flame pill on right (Home tab) */}
+      {/* Top Header — Brand logo + HealthNutri AI on left, interactive Streak flame pill on right (Home tab) */}
       {activeTab === 'home' && (
-        <header className="sticky top-0 z-30 bg-[#F7F8FA]/80 backdrop-blur-md px-5 pt-5 pb-3 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 bg-[#F7F8FA]/80 backdrop-blur-md px-4 sm:px-5 pt-5 pb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <BrandLogo variant="header" size="sm" showWordmark={false} />
-            <span className="font-display font-extrabold text-[22px] tracking-tight text-[#111111] whitespace-nowrap leading-none">
-              NutriScan <span className="text-[#10B981]">AI</span>
+            <span className="font-display font-extrabold text-[19px] sm:text-[22px] tracking-tight text-[#111111] whitespace-nowrap leading-none truncate">
+              HealthNutri <span className="text-[#10B981]">AI</span>
             </span>
           </div>
 
-          {/* Interactive Streak Flame Pill */}
-          <button
-            type="button"
-            onClick={() => setStreakSheetOpen(true)}
-            aria-label={`Daily streak: ${streakCount} days. Tap for streak and plan details`}
-            className="h-10 px-4 rounded-full bg-white shadow-[0_4px_14px_rgba(17,17,17,0.06)] border border-black/[0.04] inline-flex items-center gap-1.5 shrink-0 hover:shadow-[0_6px_18px_rgba(17,17,17,0.09)] active:scale-[0.97] transition-all"
-          >
-            <Flame className="w-[18px] h-[18px] text-[#F59E0B] fill-[#F59E0B]" />
-            <span className="font-display font-bold text-[15px] text-[#111111] tabular-nums leading-none">
-              {streakCount}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <span
+              data-testid="home-cloud-sync-pill"
+              title={
+                cloudSynced
+                  ? 'Meal logs, habits & plans synced to Firebase Firestore'
+                  : 'Saving locally on this device · Sign in with verified account to sync across devices'
+              }
+              className={`h-7 sm:h-8 px-2 sm:px-2.5 rounded-full border inline-flex items-center gap-1 text-[10px] sm:text-[10.5px] font-semibold whitespace-nowrap ${
+                cloudSynced
+                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                  : 'bg-white border-[#E5E7EB] text-[#6B7280]'
+              }`}
+            >
+              {cloudSynced ? (
+                <Cloud className="w-3 h-3 text-[#10B981] shrink-0" />
+              ) : (
+                <CloudOff className="w-3 h-3 text-[#9CA3AF] shrink-0" />
+              )}
+              <span className="sm:hidden">{cloudSynced ? 'Synced' : 'Local'}</span>
+              <span className="hidden sm:inline">
+                {cloudSynced ? 'Cloud Synced' : 'Local Mode'}
+              </span>
             </span>
-          </button>
+
+            {/* Interactive Streak Flame Pill */}
+            <button
+              type="button"
+              onClick={() => setStreakSheetOpen(true)}
+              aria-label={`Daily streak: ${streakCount} days. Tap for streak and plan details`}
+              className="h-8 sm:h-9 px-3 sm:px-3.5 rounded-full bg-white shadow-[0_4px_14px_rgba(17,17,17,0.06)] border border-black/[0.04] inline-flex items-center gap-1.5 shrink-0 hover:shadow-[0_6px_18px_rgba(17,17,17,0.09)] active:scale-[0.97] transition-all"
+            >
+              <Flame className="w-[16px] h-[16px] sm:w-[17px] sm:h-[17px] text-[#F59E0B] fill-[#F59E0B]" />
+              <span className="font-display font-bold text-[14px] sm:text-[14.5px] text-[#111111] tabular-nums leading-none">
+                {streakCount}
+              </span>
+            </button>
+          </div>
         </header>
       )}
 
@@ -503,11 +809,14 @@ export function MainDashboard({
             {/* Trial Expired Banner (Non-intrusive, preserves planConfig.ts gating) */}
             {effectiveTier === 'trial_expired' && (
               <div className="rounded-[20px] bg-[#FEF2F2] border border-[#FECACA] p-3.5 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="text-[13px] font-bold text-[#991B1B]">7-Day Free Trial Ended</p>
-                  <p className="text-[12px] text-[#7F1D1D]">
-                    Choose Basic (₹300/mo) or Pro (₹500/mo) to unlock AI scans.
-                  </p>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <BrandLogo variant="compact" size="sm" showWordmark={false} />
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-bold text-[#991B1B]">Free Trial Ended</p>
+                    <p className="text-[12px] text-[#7F1D1D]">
+                      Choose Starter (₹300), Plus (₹500), Pro (₹3,000), or Elite (₹4,500).
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -577,38 +886,42 @@ export function MainDashboard({
               activeActivityId={activeFitnessActivityId}
               completedHabits={holisticHabits}
               onToggleHabit={handleToggleHolisticHabit}
-              onChangeActivityMode={() => setFitnessNutritionOpen(true)}
+              onChangeActivityMode={openFitnessWithQuota}
             />
 
-            {/* Prominent Meal Planner & Alarm Schedule Card right next to the 7-day calendar strip */}
-            <section aria-label="7-day meal planner quick access">
+            {/* Prominent AI Daily Food & Nutrition Planner Card right next to the 7-day calendar strip */}
+            <section aria-label="AI Daily Food and Nutrition Planner quick access">
               <button
                 type="button"
+                data-testid="home-meal-planner-card"
                 onClick={() => setMealPlannerOpen(true)}
-                className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-black/[0.045] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
+                className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] flex items-center justify-center shrink-0">
                     <CalendarClock className="w-5 h-5" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-display font-bold text-[14.5px] text-[#111111]">
-                        Meal Planner
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-display font-bold text-[14.5px] text-[#111827] truncate">
+                        AI Daily Food &amp; Nutrition Planner
                       </span>
                       <span className="px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#92400E] text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0">
                         <Bell className="w-2.5 h-2.5" />
                         {activeAlarmsCount} alarms
                       </span>
+                      <span className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151] text-[10px] font-semibold tabular-nums shrink-0">
+                        {getCounterRemaining(dailyUsage, effectiveTier, 'mealSlotsUsed').badgeText}
+                      </span>
                     </div>
-                    <p className="text-[12px] text-[#71717A] truncate mt-0.5">
+                    <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
                       {nextScheduledSlot
                         ? `Next: ${formatTime12h(nextScheduledSlot.time24)} · ${nextScheduledSlot.dishName}`
-                        : 'Plan Sun–Sat diet schedule & meal alarms'}
+                        : '10 Indian meal modes · Flexible routine & voice alarms'}
                     </p>
                   </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+                <ChevronRight className="w-4 h-4 text-[#9CA3AF] shrink-0" />
               </button>
             </section>
 
@@ -617,7 +930,7 @@ export function MainDashboard({
               <button
                 type="button"
                 data-testid="home-ai-coach-card"
-                onClick={() => setAiCoachOpen(true)}
+                onClick={() => openAiCoachWithQuota(null)}
                 className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-black/[0.045] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -625,16 +938,16 @@ export function MainDashboard({
                     <Sparkles className="w-5 h-5" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-display font-bold text-[14.5px] text-[#111111]">
-                        AI Health &amp; Food Coach
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-display font-bold text-[14.5px] text-[#111827] truncate">
+                        Personal AI Nutrition Assistant
                       </span>
-                      <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#047857] text-[10px] font-bold shrink-0">
-                        Google Grounded
+                      <span className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151] text-[10px] font-semibold tabular-nums shrink-0">
+                        {getCounterRemaining(dailyUsage, effectiveTier, 'aiQuestionsUsed').badgeText}
                       </span>
                     </div>
-                    <p className="text-[12px] text-[#71717A] truncate mt-0.5">
-                      A–Z diet for Liver, Skin Glow, Meditation, Running &amp; Aging
+                    <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
+                      Food science cards, roti fiber tables, cooking pairings &amp; + Buy chips
                     </p>
                   </div>
                 </div>
@@ -647,7 +960,7 @@ export function MainDashboard({
               <button
                 type="button"
                 data-testid="home-food-encyclopedia-card"
-                onClick={() => setEncyclopediaOpen(true)}
+                onClick={openEncyclopediaWithQuota}
                 className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -655,12 +968,12 @@ export function MainDashboard({
                     <BookOpen className="w-5 h-5" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-display font-bold text-[14.5px] text-[#111827]">
                         Food Encyclopedia (A–Z)
                       </span>
-                      <span className="text-[10.5px] font-bold text-[#10B981] shrink-0">
-                        ICMR-NIN
+                      <span className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151] text-[10px] font-semibold tabular-nums shrink-0">
+                        {getCounterRemaining(dailyUsage, effectiveTier, 'encyclopediaItemsOpened').badgeText}
                       </span>
                     </div>
                     <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
@@ -677,7 +990,7 @@ export function MainDashboard({
               <button
                 type="button"
                 data-testid="home-body-impact-card"
-                onClick={() => setBodyNutritionOpen(true)}
+                onClick={openBodyImpactWithQuota}
                 className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -685,12 +998,12 @@ export function MainDashboard({
                     <HeartPulse className="w-5 h-5 text-[#10B981]" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-display font-bold text-[14.5px] text-[#111827]">
                         Body Impact (A–H)
                       </span>
-                      <span className="text-[10.5px] font-bold text-[#10B981] shrink-0">
-                        8 Systems
+                      <span className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151] text-[10px] font-semibold tabular-nums shrink-0">
+                        {getCounterRemaining(dailyUsage, effectiveTier, 'bodyChecksUsed').badgeText}
                       </span>
                     </div>
                     <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
@@ -707,7 +1020,7 @@ export function MainDashboard({
               <button
                 type="button"
                 data-testid="home-affordable-protein-card"
-                onClick={() => setAffordableProteinOpen(true)}
+                onClick={openAffordableProteinWithQuota}
                 className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
               >
                 <div className="flex items-center gap-3 min-w-0">
@@ -715,12 +1028,12 @@ export function MainDashboard({
                     <IndianRupee className="w-5 h-5 text-[#10B981]" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-display font-bold text-[14.5px] text-[#111827]">
                         Affordable Protein &amp; Price ₹
                       </span>
-                      <span className="text-[10.5px] font-bold text-[#10B981] shrink-0">
-                        Per ₹10
+                      <span className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151] text-[10px] font-semibold tabular-nums shrink-0">
+                        {getCounterRemaining(dailyUsage, effectiveTier, 'localShopsUsed').badgeText} shops
                       </span>
                     </div>
                     <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
@@ -734,32 +1047,43 @@ export function MainDashboard({
 
             {/* Module 5 (Part 1 of 2): Food, Fitness & Exercise Nutrition */}
             <section aria-label="Fitness and Activity Nutrition quick access">
-              <button
-                type="button"
-                data-testid="home-fitness-nutrition-card"
-                onClick={() => setFitnessNutritionOpen(true)}
-                className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-10 h-10 rounded-2xl bg-[#F8F9FA] border border-[#E5E7EB] text-[#111827] flex items-center justify-center shrink-0">
-                    <Dumbbell className="w-5 h-5 text-[#10B981]" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-display font-bold text-[14.5px] text-[#111827]">
-                        Fitness &amp; Activity Nutrition
+              {(() => {
+                const fitQuota = getCounterRemaining(dailyUsage, effectiveTier, 'fitnessChecksUsed');
+                return (
+                  <button
+                    type="button"
+                    data-testid="home-fitness-nutrition-card"
+                    onClick={openFitnessWithQuota}
+                    className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-10 h-10 rounded-2xl bg-[#F8F9FA] border border-[#E5E7EB] text-[#111827] flex items-center justify-center shrink-0">
+                        <Dumbbell className="w-5 h-5 text-[#10B981]" />
                       </span>
-                      <span className="text-[10.5px] font-bold text-[#10B981] shrink-0">
-                        {getFitnessActivityById(activeFitnessActivityId).shortName}
-                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-display font-bold text-[14.5px] text-[#111827]">
+                            Fitness &amp; Activity Nutrition
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0 ${
+                              fitQuota.limit === 0
+                                ? 'bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E]'
+                                : 'bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151]'
+                            }`}
+                          >
+                            {fitQuota.limit === 0 ? 'Plus+' : fitQuota.badgeText}
+                          </span>
+                        </div>
+                        <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
+                          {getFitnessActivityById(activeFitnessActivityId).shortName} · Pre/post whole foods, hydration &amp; wellness
+                        </p>
+                      </div>
                     </div>
-                    <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
-                      10 activity profiles · Pre/post whole foods, hydration &amp; wellness
-                    </p>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
-              </button>
+                    <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+                  </button>
+                );
+              })()}
             </section>
 
             {/* Module 7 (Part 1 of 2): Chai, Snacks & Daily Food Habit Tracker */}
@@ -775,12 +1099,15 @@ export function MainDashboard({
                     <CupSoda className="w-5 h-5" />
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-display font-bold text-[14.5px] text-[#111827] truncate">
                         Chai, Snacks &amp; Habit Tracker
                       </span>
-                      <span className="text-[10.5px] font-bold text-[#10B981] shrink-0">
-                        9 Habits
+                      <span className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151] text-[10px] font-semibold tabular-nums shrink-0">
+                        {(() => {
+                          const hq = getCounterRemaining(dailyUsage, effectiveTier, 'habitsSelectedCount');
+                          return hq.isUnlimited ? 'All 9 · Unlimited' : `${hq.limit} items`;
+                        })()}
                       </span>
                     </div>
                     <p className="text-[12px] text-[#6B7280] truncate mt-0.5 tabular-nums">
@@ -797,10 +1124,128 @@ export function MainDashboard({
               </button>
             </section>
 
+            {/* Module 8 (Part 1 of 2): Smart Grocery Intelligence & AI Kitchen Assistant */}
+            <section aria-label="AI Kitchen and Smart Grocery quick access">
+              {(() => {
+                const kitchenQuota = getCounterRemaining(dailyUsage, effectiveTier, 'aiKitchenUsed');
+                return (
+                  <button
+                    type="button"
+                    data-testid="home-ai-kitchen-card"
+                    onClick={openAiKitchenWithQuota}
+                    className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] flex items-center justify-center shrink-0">
+                        <ChefHat className="w-5 h-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-display font-bold text-[14.5px] text-[#111827] truncate">
+                            AI Kitchen &amp; Smart Grocery
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0 ${
+                              kitchenQuota.limit === 0
+                                ? 'bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E]'
+                                : 'bg-[#F8F9FA] border border-[#E5E7EB] text-[#374151]'
+                            }`}
+                          >
+                            {kitchenQuota.limit === 0 ? 'Plus+' : kitchenQuota.badgeText}
+                          </span>
+                        </div>
+                        <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
+                          Pantry recipes, swaps, ₹ grocery planner, seasonal picks &amp; food compare
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+                  </button>
+                );
+              })()}
+            </section>
+
+            {/* Module 9 (Part 1 of 2): Food Risk & Health Consideration Analyzer */}
+            <section aria-label="Food Risks and Allergy Guard quick access">
+              <button
+                type="button"
+                data-testid="home-food-risks-card"
+                onClick={() => {
+                  setFoodRisksInitialTab('matrix');
+                  setFoodRisksOpen(true);
+                }}
+                className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] text-[#B45309] flex items-center justify-center shrink-0">
+                    <ShieldAlert className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-display font-bold text-[14.5px] text-[#111827] truncate">
+                        Food Risks &amp; Allergy Guard
+                      </span>
+                      <span className="text-[10.5px] font-bold text-[#059669] shrink-0 tabular-nums">
+                        {foodRiskProfile.allergies.length +
+                          foodRiskProfile.customAllergies.length +
+                          foodRiskProfile.dietaryCautions.length >
+                        0
+                          ? `${
+                              foodRiskProfile.allergies.length +
+                              foodRiskProfile.customAllergies.length +
+                              foodRiskProfile.dietaryCautions.length
+                            } Guards`
+                          : 'ICMR-NIN'}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
+                      Personal allergies, dietary cautions &amp; Benefits vs Risks analyzer
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+              </button>
+            </section>
+
+            {/* Interactive Google Maps: Nearby Healthy Food Stores & Dietitians */}
+            <section aria-label="Healthy Stores and Dietitian Map quick access">
+              <button
+                type="button"
+                data-testid="home-nutrition-map-card"
+                onClick={() => setMapModalOpen(true)}
+                className="w-full text-left rounded-[22px] bg-white shadow-[0_6px_22px_rgba(17,17,17,0.048)] border border-[#E5E7EB] px-4 py-3 flex items-center justify-between gap-3 hover:shadow-[0_10px_28px_rgba(17,17,17,0.08)] active:scale-[0.99] transition-all"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="w-10 h-10 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] flex items-center justify-center shrink-0">
+                    <MapPin className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-display font-bold text-[14.5px] text-[#111827] truncate">
+                        Healthy Stores &amp; Dietitian Map
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[#059669] text-[10px] font-bold shrink-0">
+                        Google Maps
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-[#6B7280] truncate mt-0.5">
+                      Live kirana, sabzi mandi, dairy booths &amp; Registered Dietitians near you
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+              </button>
+            </section>
+
             {/* 3-Slide Swipeable Hero Cards (Macros / Micronutrients / Hydration & Sugar) */}
             <HeroCardsCarousel
               intake={intake}
               targets={account.targets}
+              dailyUsage={dailyUsage}
+              effectiveTier={effectiveTier}
+              usageWindowNowMs={usageWindowNowMs}
+              onMicronutrientsViewed={handleMicronutrientsViewed}
+              onOpenPricing={onOpenPricing}
               onAddWaterGlass={handleAddWaterGlass}
               onRemoveWaterGlass={handleRemoveWaterGlass}
               onAdjustSugar={handleAdjustSugar}
@@ -816,7 +1261,7 @@ export function MainDashboard({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="font-display font-bold text-[14.5px] text-[#111111] leading-snug">
-                      Enjoying NutriScan AI? Share quick feedback
+                      Enjoying HealthNutri AI? Share quick feedback
                     </p>
                     <p className="text-[11.5px] text-[#71717A] mt-0.5">
                       Tap a rating to send a note directly to our founder team
@@ -851,17 +1296,22 @@ export function MainDashboard({
             {/* Recently Uploaded Section + Download Food Report (PDF) Pill */}
             <section aria-label="Recently uploaded meals" className="space-y-3 pt-1">
               <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPdfDefaultIncludePlan(true);
-                    setPdfReportOpen(true);
-                  }}
-                  className="h-9 px-3.5 rounded-full bg-white shadow-[0_4px_14px_rgba(17,17,17,0.06)] border border-black/[0.07] text-[#111111] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] active:scale-[0.98] transition-all"
-                >
-                  <Download className="w-3.5 h-3.5 text-[#059669]" />
-                  <span>Download Food Report (PDF)</span>
-                </button>
+                {(() => {
+                  const reportQuota = getCounterRemaining(dailyUsage, effectiveTier, 'reportsUsed');
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => openPdfReportWithQuota(true)}
+                      className="h-9 px-3.5 rounded-full bg-white shadow-[0_4px_14px_rgba(17,17,17,0.06)] border border-black/[0.07] text-[#111111] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#F4F5F7] active:scale-[0.98] transition-all"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#059669]" />
+                      <span>Download Food Report (PDF)</span>
+                      <span className="text-[10.5px] font-semibold text-[#6B7280] tabular-nums">
+                        {reportQuota.limit === 0 ? '· Plus+' : `· ${reportQuota.badgeText}`}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
 
               <div className="flex items-baseline justify-between gap-2">
@@ -988,29 +1438,54 @@ export function MainDashboard({
             loggedDateKeys={loggedDateKeys}
             selectedDateKey={selectedDateKey}
             dataRevision={dataRevision}
+            dailyUsage={dailyUsage}
+            effectiveTier={effectiveTier}
+            usageWindowNowMs={usageWindowNowMs}
+            onAnalyticsViewed={handleAnalyticsViewed}
+            onOpenPricing={onOpenPricing}
+            onProgressPhotoCountChanged={handleProgressPhotoCountChanged}
             onAccountUpdated={onAccountUpdated}
           />
         )}
 
-        {activeTab === 'groups' && <GroupsView account={account} />}
+        {activeTab === 'groups' && (
+          <GroupsView
+            account={account}
+            dailyUsage={dailyUsage}
+            effectiveTier={effectiveTier}
+            onOpenPricing={onOpenPricing}
+            onGroupsCountChanged={handleGroupsCountChanged}
+          />
+        )}
 
         {activeTab === 'profile' && (
           <ProfileView
             account={account}
             todayIntake={intake}
+            dailyUsage={dailyUsage}
+            usageWindowNowMs={usageWindowNowMs}
             feedbackRevision={feedbackRevision}
             complaintRevision={complaintRevision}
             onAccountUpdated={onAccountUpdated}
             onOpenScanner={openScanner}
             onOpenFeedback={() => openFeedbackWithRating(null)}
             onOpenComplaint={() => setComplaintModalOpen(true)}
-            onOpenPdfReport={() => {
-              setPdfDefaultIncludePlan(true);
-              setPdfReportOpen(true);
-            }}
+            onOpenPdfReport={() => openPdfReportWithQuota(true)}
             activeFitnessActivityName={getFitnessActivityById(activeFitnessActivityId).name}
-            onOpenFitnessNutrition={() => setFitnessNutritionOpen(true)}
+            onOpenFitnessNutrition={openFitnessWithQuota}
+            activeFoodRiskGuardsCount={
+              foodRiskProfile.allergies.length +
+              foodRiskProfile.customAllergies.length +
+              foodRiskProfile.dietaryCautions.length
+            }
+            onOpenFoodRisks={() => {
+              setFoodRisksInitialTab('guards');
+              setFoodRisksOpen(true);
+            }}
             onOpenPricing={onOpenPricing}
+            onSwitchAdminPlan={onSwitchAdminPlan}
+            onSimulateTimerBlur={handleSimulateTimerBlur}
+            onResetUsageTimers={handleResetUsageTimers}
             onToggleTrialExpiry={onToggleTrialExpiry}
             onLogout={onLogout}
             onDeleteAccount={onDeleteAccount}
@@ -1119,21 +1594,18 @@ export function MainDashboard({
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                setQuickMenuOpen(false);
-                setAiCoachOpen(true);
-              }}
+              onClick={() => openAiCoachWithQuota(null)}
               className="w-full px-3.5 py-2.5 rounded-[16px] hover:bg-[#ECFDF5] flex items-center gap-3 text-left transition-colors"
             >
               <span className="w-9 h-9 rounded-xl bg-[#061812] text-[#34D399] flex items-center justify-center shrink-0">
                 <Sparkles className="w-4 h-4" />
               </span>
               <div className="min-w-0">
-                <span className="block font-display font-bold text-[13.5px] text-[#111111]">
-                  AI Health &amp; Food Coach
+                <span className="block font-display font-bold text-[13.5px] text-[#111827]">
+                  Personal AI Nutrition Assistant
                 </span>
-                <span className="block text-[11px] text-[#71717A]">
-                  Google-grounded A–Z diet chat
+                <span className="block text-[11px] text-[#6B7280]">
+                  Hindi, Hinglish &amp; English food science + tables
                 </span>
               </div>
             </button>
@@ -1141,10 +1613,7 @@ export function MainDashboard({
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                setQuickMenuOpen(false);
-                setEncyclopediaOpen(true);
-              }}
+              onClick={openEncyclopediaWithQuota}
               className="w-full px-3.5 py-2.5 rounded-[16px] hover:bg-[#F8F9FA] flex items-center gap-3 text-left transition-colors"
             >
               <span className="w-9 h-9 rounded-xl bg-[#111827] text-white flex items-center justify-center shrink-0">
@@ -1155,7 +1624,7 @@ export function MainDashboard({
                   Food Encyclopedia (A–Z)
                 </span>
                 <span className="block text-[11px] text-[#6B7280]">
-                  10,000+ ICMR-NIN &amp; Brand Foods
+                  ICMR-NIN Indian Food &amp; Grocery Database + Live AI
                 </span>
               </div>
             </button>
@@ -1163,10 +1632,7 @@ export function MainDashboard({
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                setQuickMenuOpen(false);
-                setBodyNutritionOpen(true);
-              }}
+              onClick={openBodyImpactWithQuota}
               className="w-full px-3.5 py-2.5 rounded-[16px] hover:bg-[#F8F9FA] flex items-center gap-3 text-left transition-colors"
             >
               <span className="w-9 h-9 rounded-xl bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
@@ -1209,9 +1675,27 @@ export function MainDashboard({
               role="menuitem"
               onClick={() => {
                 setQuickMenuOpen(false);
-                setPdfDefaultIncludePlan(true);
-                setPdfReportOpen(true);
+                setMapModalOpen(true);
               }}
+              className="w-full px-3.5 py-2.5 rounded-[16px] hover:bg-[#ECFDF5] flex items-center gap-3 text-left transition-colors"
+            >
+              <span className="w-9 h-9 rounded-xl bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
+                <MapPin className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <span className="block font-display font-bold text-[13.5px] text-[#111827]">
+                  Healthy Stores &amp; RD Map
+                </span>
+                <span className="block text-[11px] text-[#6B7280]">
+                  Google Maps grocery &amp; clinic finder
+                </span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => openPdfReportWithQuota(true)}
               className="w-full px-3.5 py-2.5 rounded-[16px] hover:bg-[#FEF9E7] flex items-center gap-3 text-left transition-colors"
             >
               <span className="w-9 h-9 rounded-xl bg-[#FEF3C7] text-[#B45309] flex items-center justify-center shrink-0">
@@ -1315,29 +1799,28 @@ export function MainDashboard({
           userGoal={account.onboarding.mainGoal}
           dietPreference={account.onboarding.dietPreference}
           targets={account.targets}
+          riskProfile={foodRiskProfile}
           onClose={() => setScannerSheetOpen(false)}
           onSaveMeal={handleSaveScannedMeal}
         />
       )}
 
-      {/* 7-DAY DATE & TIME-SLOT MEAL PLANNER + SUN–SAT ALARM SCHEDULER */}
+      {/* AI DAILY FOOD & NUTRITION PLANNER (10 MODES + FLEXIBLE ROUTINE + ALARMS) */}
       {mealPlannerOpen && (
         <MealPlannerModal
           account={account}
           plan={weeklyPlan}
           initialDateKey={selectedDateKey}
           activeActivityId={activeFitnessActivityId}
+          riskProfile={foodRiskProfile}
           onChangeActivityMode={() => {
             setMealPlannerOpen(false);
-            setFitnessNutritionOpen(true);
+            openFitnessWithQuota();
           }}
           onPlanChange={handleWeeklyPlanChange}
           onMarkEaten={handleLogPlannedMeal}
           onTestAlarmNow={handleTestAlarmNow}
-          onOpenPdfReport={() => {
-            setPdfDefaultIncludePlan(true);
-            setPdfReportOpen(true);
-          }}
+          onOpenPdfReport={() => openPdfReportWithQuota(true)}
           onClose={() => setMealPlannerOpen(false)}
         />
       )}
@@ -1372,21 +1855,22 @@ export function MainDashboard({
           account={account}
           activeActivityId={activeFitnessActivityId}
           initialQuestion={aiCoachInitialQuestion}
+          riskProfile={foodRiskProfile}
           onOpenComplaint={() => setComplaintModalOpen(true)}
           onOpenEncyclopedia={() => {
             setAiCoachOpen(false);
             setAiCoachInitialQuestion(null);
-            setEncyclopediaOpen(true);
+            openEncyclopediaWithQuota();
           }}
           onOpenBodyImpact={() => {
             setAiCoachOpen(false);
             setAiCoachInitialQuestion(null);
-            setBodyNutritionOpen(true);
+            openBodyImpactWithQuota();
           }}
           onOpenFitnessNutrition={() => {
             setAiCoachOpen(false);
             setAiCoachInitialQuestion(null);
-            setFitnessNutritionOpen(true);
+            openFitnessWithQuota();
           }}
           onClose={() => {
             setAiCoachOpen(false);
@@ -1400,11 +1884,12 @@ export function MainDashboard({
         <FoodEncyclopediaModal
           account={account}
           activeActivityId={activeFitnessActivityId}
+          riskProfile={foodRiskProfile}
           onClose={() => setEncyclopediaOpen(false)}
           onLogMeal={handleLogEncyclopediaMeal}
           onOpenAffordableProtein={() => {
             setEncyclopediaOpen(false);
-            setAffordableProteinOpen(true);
+            openAffordableProteinWithQuota();
           }}
         />
       )}
@@ -1417,8 +1902,7 @@ export function MainDashboard({
           onLogMeal={handleLogEncyclopediaMeal}
           onAskAiEducator={(question) => {
             setBodyNutritionOpen(false);
-            setAiCoachInitialQuestion(question);
-            setAiCoachOpen(true);
+            openAiCoachWithQuota(question);
           }}
         />
       )}
@@ -1448,9 +1932,53 @@ export function MainDashboard({
           onHabitLogChanged={(updated) => {
             if (updated.dateKey === selectedDateKey) {
               setTodayHabitLog(updated);
+              const activeHabitsCount = [
+                updated.teaCups > 0,
+                updated.addedSugarTsp > 0,
+                updated.coffeeCups > 0,
+                updated.biscuitsCount > 0,
+                updated.namkeenKatori > 0,
+                updated.packagedJunkPackets > 0,
+                updated.waterGlasses > 0,
+                updated.fruitsServings > 0,
+                updated.vegetablesKatori > 0,
+              ].filter(Boolean).length;
+              handleSetUsageCount('habitsSelectedCount', activeHabitsCount);
             }
           }}
           onClose={() => setHabitTrackerOpen(false)}
+        />
+      )}
+
+      {/* MODULE 8 (PART 1 OF 2): SMART GROCERY INTELLIGENCE & AI KITCHEN ASSISTANT */}
+      {aiKitchenOpen && (
+        <AiKitchenAssistantModal
+          account={account}
+          activeActivityId={activeFitnessActivityId}
+          selectedDateKey={selectedDateKey}
+          weeklyPlan={weeklyPlan}
+          riskProfile={foodRiskProfile}
+          onWeeklyPlanChange={handleWeeklyPlanChange}
+          onClose={() => setAiKitchenOpen(false)}
+        />
+      )}
+
+      {/* MODULE 9 (PART 1 OF 2): FOOD RISK & HEALTH CONSIDERATION ANALYZER */}
+      {foodRisksOpen && (
+        <FoodRiskAnalyzerModal
+          account={account}
+          initialTab={foodRisksInitialTab}
+          onAccountUpdated={onAccountUpdated}
+          onRiskProfileChanged={setFoodRiskProfile}
+          onClose={() => setFoodRisksOpen(false)}
+        />
+      )}
+
+      {/* INTERACTIVE GOOGLE MAPS: NEARBY HEALTHY STORES & REGISTERED DIETITIANS */}
+      {mapModalOpen && (
+        <NutritionMapModal
+          account={account}
+          onClose={() => setMapModalOpen(false)}
         />
       )}
 
@@ -1480,6 +2008,7 @@ export function MainDashboard({
         <MealAnalysisModal
           meal={selectedMeal}
           userCity={account.onboarding.city}
+          riskProfile={foodRiskProfile}
           onClose={() => setSelectedMeal(null)}
           onDelete={handleDeleteMeal}
         />
@@ -1488,15 +2017,20 @@ export function MainDashboard({
       {/* NON-INTRUSIVE UPGRADE PROMPT MODAL (Shown when trial_expired or gated action tapped) */}
       {upgradePrompt && (
         <div
-          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-[110] bg-black/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="upgrade-modal-title"
+          data-testid="upgrade-gate-modal"
         >
-          <div className="w-full max-w-[390px] bg-white rounded-[26px] p-6 shadow-2xl space-y-4">
+          <div className="w-full max-w-[390px] bg-white rounded-[22px] border border-[#E5E7EB] p-6 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-[#FEF3C7] text-[#B45309] flex items-center justify-center shrink-0">
-                <Crown className="w-5 h-5" />
+              <div className="flex items-center gap-2.5">
+                <BrandLogo variant="compact" size="md" showWordmark={false} />
+                <span className="inline-flex items-center gap-1 rounded-[10px] bg-[#FEF3C7] text-[#B45309] px-2.5 py-1 text-[11px] font-bold">
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>Upgrade</span>
+                </span>
               </div>
               <button
                 type="button"
@@ -1511,16 +2045,16 @@ export function MainDashboard({
             <div className="space-y-1.5">
               <h2
                 id="upgrade-modal-title"
-                className="font-display text-[21px] font-bold text-[#111111]"
+                className="font-display text-[21px] font-bold text-[#111827]"
               >
                 Unlock {upgradePrompt.title}
               </h2>
               <p className="text-[14px] text-[#5F5E62] leading-relaxed">{upgradePrompt.reason}</p>
             </div>
 
-            <div className="rounded-2xl bg-[#F7F8FA] border border-black/[0.06] p-3.5 text-[13px] text-[#111111] space-y-1">
-              <p className="font-semibold">Basic Plan: ₹300/mo or ₹3,000/yr</p>
-              <p className="font-semibold text-[#059669]">Pro Plan: ₹500/mo or ₹4,500/yr</p>
+            <div className="rounded-2xl bg-[#F8F9FA] border border-[#E5E7EB] p-3.5 text-[12.5px] text-[#111827] space-y-1">
+              <p className="font-semibold">Starter: ₹300/mo · Plus: ₹500/mo</p>
+              <p className="font-semibold text-[#059669]">Pro: ₹3,000/yr · Elite: ₹4,500/yr (Unlimited)</p>
             </div>
 
             <div className="flex flex-col gap-2.5">
@@ -1530,14 +2064,16 @@ export function MainDashboard({
                   setUpgradePrompt(null);
                   onOpenPricing();
                 }}
-                className="w-full h-12 rounded-full bg-[#18181B] text-white font-semibold text-[15px] inline-flex items-center justify-center gap-1.5"
+                data-testid="upgrade-modal-view-plans-btn"
+                className="w-full h-12 rounded-full bg-[#111827] text-white font-semibold text-[15px] inline-flex items-center justify-center gap-1.5"
               >
                 <Sparkles className="w-4 h-4 text-[#34D399]" />
-                <span>View Basic &amp; Pro Plans</span>
+                <span>View Plans (₹300–₹4,500)</span>
               </button>
               <button
                 type="button"
                 onClick={() => setUpgradePrompt(null)}
+                data-testid="upgrade-modal-dismiss-btn"
                 className="w-full h-11 rounded-full text-[#5F5E62] font-semibold text-[14px] hover:text-[#111111]"
               >
                 Maybe Later
@@ -1547,5 +2083,6 @@ export function MainDashboard({
         </div>
       )}
     </div>
+    </UsageQuotaProvider>
   );
 }

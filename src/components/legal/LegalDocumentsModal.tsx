@@ -62,7 +62,7 @@ export function LegalDocumentsModal({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#059669]">
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span>NutriScan AI · Legal &amp; Wellness</span>
+                <span>HealthNutri AI · Legal &amp; Wellness</span>
               </div>
               <h2
                 id="legal-modal-title"
@@ -227,7 +227,7 @@ export function LegalDocumentsModal({
             <div className="flex items-center gap-2 min-w-0">
               <Mail className="w-4 h-4 text-[#059669] shrink-0" />
               <a
-                href={`mailto:${doc.supportEmail}?subject=${encodeURIComponent('NutriScan AI Legal & Support Inquiry')}`}
+                href={`mailto:${doc.supportEmail}?subject=${encodeURIComponent('HealthNutri AI Legal & Support Inquiry')}`}
                 className="font-semibold text-[#111111] hover:underline truncate"
               >
                 {doc.supportEmail}

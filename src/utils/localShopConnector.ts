@@ -2,10 +2,17 @@ import type { BuyListItem, FoodEncyclopediaItem, IndianCityOption } from '../typ
 import { isSafeHttpsUrl, sanitizePlainText } from './securityGuards.ts';
 
 export type LocalShopCategory =
-  | 'Vegetables & Fruits'
-  | 'Dairy & Paneer'
-  | 'Organic Grocery'
-  | 'Home-Cooked Meals';
+  | 'Kirana, Atta, Dal & Masale Stores'
+  | 'Fresh Sabzi & Fruit Mandi'
+  | 'Dry Fruits & Organic Marts'
+  | 'Dairy & Paneer Booths';
+
+export const LOCAL_SHOP_CATEGORY_ORDER: LocalShopCategory[] = [
+  'Kirana, Atta, Dal & Masale Stores',
+  'Fresh Sabzi & Fruit Mandi',
+  'Dry Fruits & Organic Marts',
+  'Dairy & Paneer Booths',
+];
 
 export interface LocalShopItem {
   id: string;
@@ -29,15 +36,10 @@ export interface OnlineGroceryPlatformLink {
   queryUsed: string;
 }
 
-const VALID_SHOP_CATEGORIES: LocalShopCategory[] = [
-  'Vegetables & Fruits',
-  'Dairy & Paneer',
-  'Organic Grocery',
-  'Home-Cooked Meals',
-];
+const VALID_SHOP_CATEGORIES: LocalShopCategory[] = [...LOCAL_SHOP_CATEGORY_ORDER];
 
 export function mapShopCategory(raw: unknown): LocalShopCategory {
-  if (typeof raw !== 'string') return 'Organic Grocery';
+  if (typeof raw !== 'string') return 'Kirana, Atta, Dal & Masale Stores';
   const cleaned = raw.trim().toLowerCase();
   const exact = VALID_SHOP_CATEGORIES.find((c) => c.toLowerCase() === cleaned);
   if (exact) return exact;
@@ -48,27 +50,44 @@ export function mapShopCategory(raw: unknown): LocalShopCategory {
     cleaned.includes('mandi') ||
     cleaned.includes('fruit')
   ) {
-    return 'Vegetables & Fruits';
+    return 'Fresh Sabzi & Fruit Mandi';
   }
   if (
     cleaned.includes('dairy') ||
     cleaned.includes('milk') ||
     cleaned.includes('paneer') ||
     cleaned.includes('amul') ||
-    cleaned.includes('sanchi')
+    cleaned.includes('sanchi') ||
+    cleaned.includes('verka') ||
+    cleaned.includes('nandini') ||
+    cleaned.includes('mother dairy') ||
+    cleaned.includes('sudha')
   ) {
-    return 'Dairy & Paneer';
+    return 'Dairy & Paneer Booths';
   }
   if (
-    cleaned.includes('tiffin') ||
-    cleaned.includes('home') ||
-    cleaned.includes('kitchen') ||
-    cleaned.includes('meal') ||
-    cleaned.includes('mess')
+    cleaned.includes('dry fruit') ||
+    cleaned.includes('dry-fruit') ||
+    cleaned.includes('dryfruit') ||
+    cleaned.includes('organic') ||
+    cleaned.includes('nuts')
   ) {
-    return 'Home-Cooked Meals';
+    return 'Dry Fruits & Organic Marts';
   }
-  return 'Organic Grocery';
+  if (
+    cleaned.includes('kirana') ||
+    cleaned.includes('atta') ||
+    cleaned.includes('dal') ||
+    cleaned.includes('masal') ||
+    cleaned.includes('flour') ||
+    cleaned.includes('grocery') ||
+    cleaned.includes('chakki') ||
+    cleaned.includes('provision') ||
+    cleaned.includes('supermarket')
+  ) {
+    return 'Kirana, Atta, Dal & Masale Stores';
+  }
+  return 'Kirana, Atta, Dal & Masale Stores';
 }
 
 export function sanitizePhoneToTelHref(
@@ -122,7 +141,7 @@ export function normalizeLocalShopResults(
   const normalized: LocalShopItem[] = [];
   const seenNames = new Set<string>();
 
-  for (let i = 0; i < list.length && normalized.length < 6; i += 1) {
+  for (let i = 0; i < list.length && normalized.length < 8; i += 1) {
     const entry = list[i];
     if (!entry || typeof entry !== 'object') continue;
     const obj = entry as Record<string, unknown>;
@@ -170,60 +189,78 @@ export function normalizeLocalShopResults(
   return normalized;
 }
 
+function makeCityShop(
+  id: string,
+  name: string,
+  category: LocalShopCategory,
+  locality: string,
+  distance: string,
+  rating: string,
+  city: string,
+  state: string,
+): LocalShopItem {
+  return {
+    id,
+    name,
+    category,
+    locality,
+    distance,
+    rating,
+    phone: null,
+    telHref: null,
+    mapsUrl: buildSafeGoogleMapsSearchUrl(name, city, state),
+    isLiveGrounded: false,
+  };
+}
+
 export function getFallbackLocalShopsForCity(city: IndianCityOption): LocalShopItem[] {
   const c = city.city;
   const s = city.state;
+  const lower = c.toLowerCase();
 
-  if (c.toLowerCase() === 'gwalior') {
+  if (lower === 'gwalior') {
     return [
-      {
-        id: 'fallback_gwalior_mandi',
-        name: 'Phoolbagh Fresh Sabzi Mandi',
-        category: 'Vegetables & Fruits',
-        locality: 'Phoolbagh, Lashkar',
-        distance: '1.2 km away',
-        rating: '4.6',
-        phone: null,
-        telHref: null,
-        mapsUrl: buildSafeGoogleMapsSearchUrl('Phoolbagh Sabzi Mandi', c, s),
-        isLiveGrounded: false,
-      },
-      {
-        id: 'fallback_gwalior_dairy',
-        name: 'Sanchi & Amul Dairy Booth',
-        category: 'Dairy & Paneer',
-        locality: 'City Centre, Gwalior',
-        distance: '0.6 km away',
-        rating: '4.8',
-        phone: null,
-        telHref: null,
-        mapsUrl: buildSafeGoogleMapsSearchUrl('Sanchi Amul Dairy Booth City Centre', c, s),
-        isLiveGrounded: false,
-      },
-      {
-        id: 'fallback_gwalior_organic',
-        name: 'Chambal Organic & Dry Fruits Mart',
-        category: 'Organic Grocery',
-        locality: 'Maharaj Bada, Gwalior',
-        distance: '1.4 km away',
-        rating: '4.5',
-        phone: null,
-        telHref: null,
-        mapsUrl: buildSafeGoogleMapsSearchUrl('Organic Grocery Dry Fruits Store', c, s),
-        isLiveGrounded: false,
-      },
-      {
-        id: 'fallback_gwalior_tiffin',
-        name: 'Annapurna Home Tiffin Kitchen',
-        category: 'Home-Cooked Meals',
-        locality: 'Thatipur, Gwalior',
-        distance: '1.8 km away',
-        rating: '4.7',
-        phone: null,
-        telHref: null,
-        mapsUrl: buildSafeGoogleMapsSearchUrl('Healthy Home Tiffin Service', c, s),
-        isLiveGrounded: false,
-      },
+      makeCityShop('fallback_gwalior_kirana', 'Bada Bazar Chakki Atta, Dal & Kirana Store', 'Kirana, Atta, Dal & Masale Stores', 'Maharaj Bada, Lashkar', '0.9 km away', '4.7', c, s),
+      makeCityShop('fallback_gwalior_kirana_2', 'City Centre Super Kirana & Spices Emporium', 'Kirana, Atta, Dal & Masale Stores', 'City Centre, Gwalior', '1.3 km away', '4.6', c, s),
+      makeCityShop('fallback_gwalior_mandi', 'Phoolbagh Fresh Sabzi & Fruit Mandi', 'Fresh Sabzi & Fruit Mandi', 'Phoolbagh, Lashkar', '1.2 km away', '4.6', c, s),
+      makeCityShop('fallback_gwalior_organic', 'Chambal Dry Fruits, Mewas & Organic Mart', 'Dry Fruits & Organic Marts', 'Naya Bazar, Gwalior', '1.4 km away', '4.6', c, s),
+      makeCityShop('fallback_gwalior_dairy', 'Sanchi & Amul Dairy & Paneer Booth', 'Dairy & Paneer Booths', 'City Centre, Gwalior', '0.6 km away', '4.8', c, s),
+    ];
+  }
+
+  if (lower === 'bhopal') {
+    return [
+      makeCityShop('fallback_bhopal_kirana', 'New Market Atta Chakki, Dal & Kirana Mart', 'Kirana, Atta, Dal & Masale Stores', 'TT Nagar / New Market', '1.0 km away', '4.7', c, s),
+      makeCityShop('fallback_bhopal_mandi', 'Bittan Market Fresh Sabzi & Fruit Mandi', 'Fresh Sabzi & Fruit Mandi', 'Arera Colony, Bhopal', '1.3 km away', '4.7', c, s),
+      makeCityShop('fallback_bhopal_organic', 'MP Nagar Dry Fruits, Seeds & Organic Store', 'Dry Fruits & Organic Marts', 'MP Nagar Zone II, Bhopal', '1.5 km away', '4.6', c, s),
+      makeCityShop('fallback_bhopal_dairy', 'Sanchi Milk & Fresh Paneer Booth', 'Dairy & Paneer Booths', 'Kolar Road / Arera', '0.7 km away', '4.8', c, s),
+    ];
+  }
+
+  if (lower === 'indore') {
+    return [
+      makeCityShop('fallback_indore_kirana', 'Siyaganj Kirana, Dal, Atta & Masale Market', 'Kirana, Atta, Dal & Masale Stores', 'Siyaganj, Indore', '1.1 km away', '4.7', c, s),
+      makeCityShop('fallback_indore_mandi', 'Choithram Fresh Sabzi & Fruit Mandi', 'Fresh Sabzi & Fruit Mandi', 'Manik Bagh, Indore', '1.6 km away', '4.7', c, s),
+      makeCityShop('fallback_indore_organic', 'Vijay Nagar Dry Fruits & Organic Mart', 'Dry Fruits & Organic Marts', 'Vijay Nagar, Indore', '1.2 km away', '4.6', c, s),
+      makeCityShop('fallback_indore_dairy', 'Sanchi & Amul Fresh Paneer Parlour', 'Dairy & Paneer Booths', 'Palasia, Indore', '0.8 km away', '4.8', c, s),
+    ];
+  }
+
+  if (lower === 'delhi' || lower === 'new delhi') {
+    return [
+      makeCityShop('fallback_delhi_kirana', 'Khari Baoli & Lajpat Atta, Dal, Masale Store', 'Kirana, Atta, Dal & Masale Stores', 'Lajpat Nagar / Old Delhi', '1.1 km away', '4.7', c, s),
+      makeCityShop('fallback_delhi_mandi', 'INA & Azadpur Fresh Sabzi & Fruit Mandi', 'Fresh Sabzi & Fruit Mandi', 'INA Market, New Delhi', '1.4 km away', '4.6', c, s),
+      makeCityShop('fallback_delhi_organic', 'South Ex Dry Fruits, Nuts & Organic Mart', 'Dry Fruits & Organic Marts', 'South Extension, Delhi', '1.3 km away', '4.7', c, s),
+      makeCityShop('fallback_delhi_dairy', 'Mother Dairy & Amul Paneer Booth', 'Dairy & Paneer Booths', 'Safdarjung / Central Delhi', '0.5 km away', '4.8', c, s),
+    ];
+  }
+
+  if (lower === 'mumbai') {
+    return [
+      makeCityShop('fallback_mumbai_kirana', 'Dadar Grain, Chakki Atta & Masale Kirana', 'Kirana, Atta, Dal & Masale Stores', 'Dadar West, Mumbai', '0.9 km away', '4.7', c, s),
+      makeCityShop('fallback_mumbai_mandi', 'Byculla & Bandra Fresh Sabzi & Fruit Market', 'Fresh Sabzi & Fruit Mandi', 'Bandra West, Mumbai', '1.3 km away', '4.6', c, s),
+      makeCityShop('fallback_mumbai_organic', 'Crawford & Juhu Dry Fruits & Organic Mart', 'Dry Fruits & Organic Marts', 'Juhu / Vile Parle, Mumbai', '1.5 km away', '4.7', c, s),
+      makeCityShop('fallback_mumbai_dairy', 'Amul & Gokul Fresh Milk & Paneer Booth', 'Dairy & Paneer Booths', 'Andheri West, Mumbai', '0.6 km away', '4.8', c, s),
     ];
   }
 
@@ -245,54 +282,46 @@ export function getFallbackLocalShopsForCity(city: IndianCityOption): LocalShopI
                   : 'Sanchi & Amul';
 
   return [
-    {
-      id: `fallback_${c.toLowerCase()}_mandi`,
-      name: `${c} Main Fresh Sabzi Mandi`,
-      category: 'Vegetables & Fruits',
-      locality: `Central Market, ${c}`,
-      distance: '1.1 km away',
-      rating: '4.6',
-      phone: null,
-      telHref: null,
-      mapsUrl: buildSafeGoogleMapsSearchUrl('Fresh Sabzi Mandi Vegetable Market', c, s),
-      isLiveGrounded: false,
-    },
-    {
-      id: `fallback_${c.toLowerCase()}_dairy`,
-      name: `${regionalDairy} Dairy Booth`,
-      category: 'Dairy & Paneer',
-      locality: `${c} Main Road`,
-      distance: '0.7 km away',
-      rating: '4.8',
-      phone: null,
-      telHref: null,
-      mapsUrl: buildSafeGoogleMapsSearchUrl(`${regionalDairy} Dairy Booth`, c, s),
-      isLiveGrounded: false,
-    },
-    {
-      id: `fallback_${c.toLowerCase()}_organic`,
-      name: `${c} Organic & Dry Fruits Store`,
-      category: 'Organic Grocery',
-      locality: `Civil Lines, ${c}`,
-      distance: '1.5 km away',
-      rating: '4.6',
-      phone: null,
-      telHref: null,
-      mapsUrl: buildSafeGoogleMapsSearchUrl('Organic Grocery Dry Fruits Store', c, s),
-      isLiveGrounded: false,
-    },
-    {
-      id: `fallback_${c.toLowerCase()}_tiffin`,
-      name: `Annapurna Home Tiffin Kitchen`,
-      category: 'Home-Cooked Meals',
-      locality: `${c} City`,
-      distance: '1.7 km away',
-      rating: '4.7',
-      phone: null,
-      telHref: null,
-      mapsUrl: buildSafeGoogleMapsSearchUrl('Home Cooked Healthy Tiffin Kitchen', c, s),
-      isLiveGrounded: false,
-    },
+    makeCityShop(
+      `fallback_${lower}_kirana`,
+      `${c} Main Kirana, Chakki Atta, Dal & Masale Store`,
+      'Kirana, Atta, Dal & Masale Stores',
+      `Main Bazar, ${c}`,
+      '0.9 km away',
+      '4.7',
+      c,
+      s,
+    ),
+    makeCityShop(
+      `fallback_${lower}_mandi`,
+      `${c} Main Fresh Sabzi & Fruit Mandi`,
+      'Fresh Sabzi & Fruit Mandi',
+      `Central Market, ${c}`,
+      '1.1 km away',
+      '4.6',
+      c,
+      s,
+    ),
+    makeCityShop(
+      `fallback_${lower}_organic`,
+      `${c} Dry Fruits, Nuts & Organic Mart`,
+      'Dry Fruits & Organic Marts',
+      `Civil Lines, ${c}`,
+      '1.5 km away',
+      '4.6',
+      c,
+      s,
+    ),
+    makeCityShop(
+      `fallback_${lower}_dairy`,
+      `${regionalDairy} Dairy & Paneer Booth`,
+      'Dairy & Paneer Booths',
+      `${c} Main Road`,
+      '0.7 km away',
+      '4.8',
+      c,
+      s,
+    ),
   ];
 }
 
@@ -318,7 +347,7 @@ export function buildWhatsAppOrderMessage(
 
   return [
     header,
-    `Please share availability & delivery for my NutriScan AI Buy List (${city.label}):`,
+    `Please share availability & delivery for my HealthNutri AI Buy List (${city.label}):`,
     ...lines,
   ].join('\n');
 }

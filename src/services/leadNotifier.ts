@@ -180,14 +180,14 @@ export async function dispatchNewUserAlert(
 
 export function buildAdminMailtoLink(leads: RegisteredLeadRecord[]): string {
   const subject = encodeURIComponent(
-    `NutriScan AI — Registered Users Report (${leads.length} ${leads.length === 1 ? 'User' : 'Users'})`,
+    `HealthNutri AI — Registered Users Report (${leads.length} ${leads.length === 1 ? 'User' : 'Users'})`,
   );
   const lines = leads.slice(0, 25).map(
     (lead, idx) =>
       `${idx + 1}. ${lead.fullName} | ${lead.mobileNumber} | ${lead.email} | ${lead.cityLocation} | ${lead.selectedPlan} | ${lead.registeredAtIst}`,
   );
   const body = encodeURIComponent(
-    `NutriScan AI Registration Alert Summary\nRecipient: ${ADMIN_EMAIL}\nTotal Users: ${leads.length}\n\n${lines.join('\n')}`,
+    `HealthNutri AI Registration Alert Summary\nRecipient: ${ADMIN_EMAIL}\nTotal Users: ${leads.length}\n\n${lines.join('\n')}`,
   );
   return `mailto:${ADMIN_EMAIL}?subject=${subject}&body=${body}`;
 }

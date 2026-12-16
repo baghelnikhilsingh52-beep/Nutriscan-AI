@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { Candy, Droplets, Flame, Minus, Plus } from 'lucide-react';
-import type { DailyIntake, NutritionTargets } from '../../types/nutriscan';
+import { Candy, Clock, Crown, Droplets, Flame, Lock, Minus, Plus } from 'lucide-react';
+import type { DailyIntake, NutritionTargets, PlanTier, UserUsageRecord } from '../../types/nutriscan';
 import {
   computeHydrationProgress,
   computeMicronutrientProgress,
   computeSugarStatus,
 } from '../../utils/dashboardMetrics';
+import { getMicronutrientsWindowStatus } from '../../utils/usageLimitsEngine';
 
 interface HeroCardsCarouselProps {
   intake: DailyIntake;
   targets: NutritionTargets;
+  dailyUsage: UserUsageRecord;
+  effectiveTier: PlanTier;
+  usageWindowNowMs: number;
+  onMicronutrientsViewed: () => void;
+  onOpenPricing: () => void;
   onAddWaterGlass: () => void;
   onRemoveWaterGlass: () => void;
   onAdjustSugar: (deltaGrams: number) => void;
@@ -108,6 +114,11 @@ const SLIDE_LABELS = [
 export function HeroCardsCarousel({
   intake,
   targets,
+  dailyUsage,
+  effectiveTier,
+  usageWindowNowMs,
+  onMicronutrientsViewed,
+  onOpenPricing,
   onAddWaterGlass,
   onRemoveWaterGlass,
   onAdjustSugar,
@@ -123,6 +134,17 @@ export function HeroCardsCarousel({
   const micronutrients = computeMicronutrientProgress(intake, targets);
   const hydration = computeHydrationProgress(intake.waterGlasses);
   const sugar = computeSugarStatus(intake.addedSugarG);
+  const microStatus = getMicronutrientsWindowStatus(
+    dailyUsage,
+    effectiveTier,
+    usageWindowNowMs,
+  );
+
+  useEffect(() => {
+    if (activeSlide === 1) {
+      onMicronutrientsViewed();
+    }
+  }, [activeSlide, onMicronutrientsViewed]);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -262,7 +284,7 @@ export function HeroCardsCarousel({
           aria-label="Slide 2: Daily Micronutrients"
         >
           <div className="rounded-[26px] bg-white shadow-[0_8px_28px_rgba(17,17,17,0.055)] p-5 h-full flex flex-col justify-between min-h-[314px]">
-            <div className="flex items-baseline justify-between gap-2 mb-3">
+            <div className="flex items-start justify-between gap-2 mb-3">
               <div>
                 <h2 className="font-display text-[17px] font-bold text-[#111111]">
                   Daily Micronutrients
@@ -271,47 +293,88 @@ export function HeroCardsCarousel({
                   Recommended Indian daily intake targets
                 </p>
               </div>
-              <span className="font-mono text-[11.5px] font-semibold text-[#52525B] tabular-nums">
-                5 essentials
+              <span
+                data-testid="micronutrients-window-badge"
+                className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold inline-flex items-center gap-1 shrink-0 tabular-nums ${
+                  microStatus.isBlurred
+                    ? 'bg-[#FEF2F2] text-[#B91C1C] border border-[#FECACA]'
+                    : microStatus.isUnlimited
+                      ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
+                      : 'bg-[#F8F9FA] text-[#374151] border border-[#E5E7EB]'
+                }`}
+              >
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>{microStatus.badgeText}</span>
               </span>
             </div>
 
-            <div className="space-y-3">
-              {micronutrients.map((item) => (
-                <div key={item.id} className="space-y-1">
-                  <div className="flex items-center justify-between text-[13px] gap-2">
-                    <span className="font-semibold text-[#111111]">{item.label}</span>
-                    <div className="flex items-center gap-2 tabular-nums">
-                      <span className="font-mono text-[12px] font-semibold text-[#111111]">
-                        {item.current}
-                        <span className="text-[#71717A] font-normal">
-                          /{item.target} {item.unit}
+            <div className="relative">
+              <div
+                className={`space-y-3 transition-all duration-300 ${
+                  microStatus.isBlurred ? 'blur-sm pointer-events-none select-none opacity-60' : ''
+                }`}
+              >
+                {micronutrients.map((item) => (
+                  <div key={item.id} className="space-y-1">
+                    <div className="flex items-center justify-between text-[13px] gap-2">
+                      <span className="font-semibold text-[#111111]">{item.label}</span>
+                      <div className="flex items-center gap-2 tabular-nums">
+                        <span className="font-mono text-[12px] font-semibold text-[#111111]">
+                          {item.current}
+                          <span className="text-[#71717A] font-normal">
+                            /{item.target} {item.unit}
+                          </span>
                         </span>
-                      </span>
-                      <span
-                        className={`text-[11px] font-semibold ${
-                          item.status === 'High'
-                            ? 'text-[#DC2626]'
-                            : item.status === 'Goal met'
-                              ? 'text-[#059669]'
-                              : 'text-[#71717A]'
-                        }`}
-                      >
-                        {item.status}
-                      </span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            item.status === 'High'
+                              ? 'text-[#DC2626]'
+                              : item.status === 'Goal met'
+                                ? 'text-[#059669]'
+                                : 'text-[#71717A]'
+                          }`}
+                        >
+                          {item.status}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-[#EAECEF] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(item.current > 0 ? 5 : 0, item.percent)}%`,
+                          backgroundColor: item.status === 'High' ? '#DC2626' : item.accentColor,
+                        }}
+                      />
                     </div>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-[#EAECEF] overflow-hidden">
-                    <div
-                      className="h-full rounded-full transition-all duration-300"
-                      style={{
-                        width: `${Math.max(item.current > 0 ? 5 : 0, item.percent)}%`,
-                        backgroundColor: item.status === 'High' ? '#DC2626' : item.accentColor,
-                      }}
-                    />
+                ))}
+              </div>
+
+              {microStatus.isBlurred && (
+                <div
+                  data-testid="micronutrients-blur-overlay"
+                  style={{ backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)' }}
+                  className="absolute inset-0 z-10 bg-white/60 rounded-[18px] flex items-center justify-center p-2"
+                >
+                  <div className="w-full max-w-[285px] rounded-[20px] bg-white/95 border border-[#E5E7EB] shadow-[0_12px_30px_rgba(17,17,17,0.12)] p-4 text-center space-y-2.5">
+                    <span className="w-9 h-9 rounded-full bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+                      <Lock className="w-4 h-4" />
+                    </span>
+                    <p className="font-display font-bold text-[12.5px] text-[#111827] leading-snug">
+                      Daily Micronutrients window ended — Upgrade to ₹3,000 Pro or ₹4,500 Elite for 24/7 access
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenPricing}
+                      className="w-full h-9 rounded-full bg-[#111827] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#1F2937]"
+                    >
+                      <Crown className="w-3.5 h-3.5 text-[#FBBF24]" />
+                      <span>Upgrade to Pro / Elite</span>
+                    </button>
                   </div>
                 </div>
-              ))}
+              )}
             </div>
           </div>
         </div>

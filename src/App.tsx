@@ -12,23 +12,25 @@ import { OnboardingFlow } from './components/onboarding/OnboardingFlow';
 import { PricingScreen } from './components/pricing/PricingScreen';
 import { deleteAllUserDataFromFirebase, signOutFirebase } from './services/firebase';
 import {
-  activateFreeTrialForAccount,
   activatePaidPlanForAccount,
+  chooseStarterPlanForAccount,
   clearActiveSession,
   deleteAccountForUser,
   ensureAutostartDemoUser,
   getSignedInAccount,
   loadOnboardingDraft,
   saveOnboardingDraft,
+  switchPreviewPlanTier,
   toggleSimulateTrialExpiry,
 } from './services/userRegistry';
-import type { AppScreen, OnboardingData, UserAccount } from './types/nutriscan';
+import type { AppScreen, OnboardingData, PaidPlanId, UserAccount } from './types/nutriscan';
 
 export default function App() {
   const [onboarding, setOnboarding] = useState<OnboardingData>(() => loadOnboardingDraft());
   const [account, setAccount] = useState<UserAccount | null>(() => getSignedInAccount());
   const [authInitialMode, setAuthInitialMode] = useState<'signup' | 'signin'>('signup');
   const [pricingOpenedFromDashboard, setPricingOpenedFromDashboard] = useState(false);
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
 
   const [screen, setScreen] = useState<AppScreen>(() => {
     const active = getSignedInAccount();
@@ -39,6 +41,12 @@ export default function App() {
   });
 
   const autostartRanRef = useRef(false);
+
+  useEffect(() => {
+    const handleQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
 
   // Support `?autostart=1` once on initial mount for rapid deterministic verification
   useEffect(() => {
@@ -73,16 +81,16 @@ export default function App() {
     }
   };
 
-  const handleStartFreeTrial = async () => {
+  const handleContinueStarter = async () => {
     if (!account) return;
-    const updated = await activateFreeTrialForAccount(account.id);
+    const updated = await chooseStarterPlanForAccount(account.id);
     if (updated) setAccount(updated);
     setPricingOpenedFromDashboard(false);
     setScreen('dashboard');
   };
 
   const handleCompletePaidPlan = async (
-    planId: 'basic' | 'pro',
+    planId: PaidPlanId,
     cycle: 'monthly' | 'yearly',
     paymentMethod: string,
   ) => {
@@ -91,6 +99,12 @@ export default function App() {
     if (updated) setAccount(updated);
     setPricingOpenedFromDashboard(false);
     setScreen('dashboard');
+  };
+
+  const handleSwitchAdminPlan = async (planId: PaidPlanId) => {
+    if (!account) return;
+    const updated = await switchPreviewPlanTier(account.id, planId);
+    if (updated) setAccount(updated);
   };
 
   const handleToggleTrialExpiry = async () => {
@@ -147,18 +161,39 @@ export default function App() {
   const isLuxuryShowcase = screen === 'welcome_showcase';
 
   return (
-    <div
-      className={`min-h-screen w-full sm:py-4 flex justify-center transition-colors duration-300 ${
-        isLuxuryShowcase ? 'bg-[#030D09]' : 'bg-[#ECEEF2]'
-      }`}
-    >
+    <>
+      {gmpQuotaExceeded && (
+        <div
+          role="alert"
+          data-testid="gmp-quota-banner"
+          className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm"
+        >
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       <div
-        className={`w-full max-w-[430px] min-h-screen sm:min-h-[calc(100vh-2rem)] sm:rounded-[32px] overflow-x-hidden relative ${
-          isLuxuryShowcase
-            ? 'bg-[#061812] sm:shadow-[0_28px_80px_rgba(0,0,0,0.65)] sm:border sm:border-[#D4AF37]/25'
-            : 'app-ambient-bg sm:shadow-[0_24px_70px_rgba(17,17,17,0.10)] sm:border sm:border-black/[0.06]'
+        className={`min-h-screen w-full sm:py-4 flex justify-center transition-colors duration-300 ${
+          isLuxuryShowcase ? 'bg-[#030D09]' : 'bg-[#ECEEF2]'
         }`}
       >
+        <div
+          className={`w-full max-w-[430px] min-h-screen sm:min-h-[calc(100vh-2rem)] sm:rounded-[32px] overflow-x-hidden relative ${
+            isLuxuryShowcase
+              ? 'bg-[#061812] sm:shadow-[0_28px_80px_rgba(0,0,0,0.65)] sm:border sm:border-[#D4AF37]/25'
+              : 'app-ambient-bg sm:shadow-[0_24px_70px_rgba(17,17,17,0.10)] sm:border sm:border-black/[0.06]'
+          }`}
+        >
         {screen === 'welcome_showcase' && (
           <LuxuryWelcomeShowcase
             onGetStarted={() => setScreen('onboarding')}
@@ -209,7 +244,7 @@ export default function App() {
               setPricingOpenedFromDashboard(false);
               setScreen('dashboard');
             }}
-            onStartFreeTrial={handleStartFreeTrial}
+            onContinueStarter={handleContinueStarter}
             onCompletePaidPlan={handleCompletePaidPlan}
           />
         )}
@@ -222,12 +257,14 @@ export default function App() {
               setPricingOpenedFromDashboard(true);
               setScreen('pricing');
             }}
+            onSwitchAdminPlan={handleSwitchAdminPlan}
             onToggleTrialExpiry={handleToggleTrialExpiry}
             onLogout={handleLogout}
             onDeleteAccount={handleDeleteAccount}
           />
         )}
+        </div>
       </div>
-    </div>
+    </>
   );
 }

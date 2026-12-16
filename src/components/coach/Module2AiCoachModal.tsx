@@ -3,21 +3,37 @@ import {
   Activity,
   AlertTriangle,
   BookOpen,
+  Check,
   CheckCircle2,
+  Coffee,
   Droplets,
   ExternalLink,
   Flag,
   Globe,
   HeartPulse,
+  Leaf,
   Loader2,
+  MapPin,
   MessageSquare,
   Search,
   Send,
   Share2,
+  ShieldAlert,
+  ShoppingBag,
   Sparkles,
   X,
 } from 'lucide-react';
+import { FOOD_ENCYCLOPEDIA_ITEMS } from '../../data/foodEncyclopediaData';
 import { askGoogleGroundedAiCoach } from '../../services/aiCoachService';
+import { buildSmartIcmrCoachFallback } from '../../utils/icmrSmartFallbackEngine';
+import {
+  addMultipleFoodsToBuyList,
+  clearBuyListForUser,
+  getBuyListForUser,
+  getSelectedCityForUser,
+  removeBuyListItem,
+  updateBuyListItemQuantity,
+} from '../../services/buyListService';
 import {
   connectGoogleWorkspace,
   getWorkspaceConnectionState,
@@ -26,26 +42,43 @@ import {
   sendGoogleChatSpaceMessage,
   type GoogleChatSpaceItem,
 } from '../../services/googleWorkspaceService';
-import type { AiCoachMessage, UserAccount } from '../../types/nutriscan';
+import { getHabitLogForDate, getLocalDateKey } from '../../services/habitTrackerService';
+import { loadLocalFoodRiskProfile } from '../../services/foodRiskProfileService';
+import { getHolisticCheckInsForDate } from '../../services/holisticHabitService';
+import type { AiCoachMessage, BuyListItem, UserAccount } from '../../types/nutriscan';
 import {
   AI_COACH_STARTER_CHIPS,
   AI_COACH_WELLNESS_FOOTER,
+  type CoachTodayHabitsContext,
 } from '../../utils/aiCoachHelpers';
 import {
   getFitnessActivityById,
   type FitnessActivityId,
 } from '../../utils/fitnessNutritionEngine';
 import {
+  formatRiskProfilePromptContext,
+  type UserFoodRiskProfile,
+} from '../../utils/foodRiskAnalyzerEngine';
+import {
   buildActivityCoachStarterChip,
   buildActivityHydrationReminder,
 } from '../../utils/holisticSyncEngine';
 import { ICMR_INDIAN_FOOD_CATALOG } from '../../utils/icmrNutritionEngine';
+import { resolveIngredientToBuyListEntry } from '../../utils/kitchenAssistantEngine';
+import {
+  NUTRITION_ASSISTANT_QUICK_PROMPTS,
+  type SuggestedBuyChip,
+} from '../../utils/nutritionAssistantParser';
 import { DIET_LABELS, GOAL_LABELS } from '../../utils/nutritionEngine';
+import { useUsageQuota } from '../../contexts/UsageQuotaContext';
+import { SmartBuyListModal } from '../encyclopedia/SmartBuyListModal';
+import { FoodScienceMessageCard } from './FoodScienceMessageCard';
 
 interface Module2AiCoachModalProps {
   account: UserAccount;
   activeActivityId?: FitnessActivityId;
   initialQuestion?: string | null;
+  riskProfile?: UserFoodRiskProfile;
   onOpenComplaint: () => void;
   onOpenEncyclopedia?: () => void;
   onOpenBodyImpact?: () => void;
@@ -65,12 +98,23 @@ export function Module2AiCoachModal({
   account,
   activeActivityId = 'general_fitness',
   initialQuestion,
+  riskProfile,
   onOpenComplaint,
   onOpenEncyclopedia,
   onOpenBodyImpact,
   onOpenFitnessNutrition,
   onClose,
 }: Module2AiCoachModalProps) {
+  const { getQuota, tryConsumeCounter, recordUsageCounter, effectiveTier } = useUsageQuota();
+  const questionsQuota = getQuota('aiQuestionsUsed');
+  const activeRiskProfile = useMemo(
+    () => riskProfile ?? loadLocalFoodRiskProfile(account),
+    [riskProfile, account],
+  );
+  const riskContext = useMemo(
+    () => formatRiskProfilePromptContext(activeRiskProfile),
+    [activeRiskProfile],
+  );
   const activeActivityProfile = useMemo(
     () => getFitnessActivityById(activeActivityId),
     [activeActivityId],
@@ -92,12 +136,72 @@ export function Module2AiCoachModal({
     [activeActivityId, account.onboarding.currentWeightKg],
   );
 
+  const selectedCity = useMemo(() => getSelectedCityForUser(account.id), [account.id]);
+  const todayDateKey = useMemo(() => getLocalDateKey(), []);
+  const todayHabitLog = useMemo(
+    () => getHabitLogForDate(account.id, todayDateKey),
+    [account.id, todayDateKey],
+  );
+  const todayHolisticIds = useMemo(
+    () => getHolisticCheckInsForDate(account.id, todayDateKey),
+    [account.id, todayDateKey],
+  );
+  const todayHabitsContext: CoachTodayHabitsContext = useMemo(
+    () => ({
+      waterGlasses: todayHabitLog.waterGlasses,
+      teaCups: todayHabitLog.teaCups,
+      teaWithSugar: todayHabitLog.teaWithSugar,
+      addedSugarTsp: todayHabitLog.addedSugarTsp,
+      vegetablesKatori: todayHabitLog.vegetablesKatori,
+      fruitsServings: todayHabitLog.fruitsServings,
+      biscuitsCount: todayHabitLog.biscuitsCount,
+      namkeenKatori: todayHabitLog.namkeenKatori,
+      holisticChecked: todayHolisticIds,
+    }),
+    [todayHabitLog, todayHolisticIds],
+  );
+
+  const [buyList, setBuyList] = useState<BuyListItem[]>(() => getBuyListForUser(account.id));
+  const [buyDrawerOpen, setBuyDrawerOpen] = useState(false);
+  const [addedBuyKeys, setAddedBuyKeys] = useState<Record<string, boolean>>({});
+  const [buyToast, setBuyToast] = useState<string | null>(null);
+
+  const totalBuyCount = useMemo(
+    () => buyList.reduce((sum, item) => sum + item.quantity, 0),
+    [buyList],
+  );
+
+  const showBuyToast = (msg: string) => {
+    setBuyToast(msg);
+    setTimeout(() => {
+      setBuyToast((prev) => (prev === msg ? null : prev));
+    }, 2400);
+  };
+
+  const handleBuyIngredientChip = (messageId: string, chip: SuggestedBuyChip) => {
+    const resolved = resolveIngredientToBuyListEntry(chip.buyQuery || chip.label, FOOD_ENCYCLOPEDIA_ITEMS);
+    const updated = addMultipleFoodsToBuyList(account.id, [
+      {
+        food: {
+          ...resolved.food,
+          foodName: resolved.food.id.startsWith('kitchen_buy_')
+            ? chip.label
+            : resolved.food.foodName,
+        },
+        unitNote: resolved.unitNote,
+      },
+    ]);
+    setBuyList(updated);
+    setAddedBuyKeys((prev) => ({ ...prev, [`${messageId}_${chip.label}`]: true }));
+    showBuyToast(`Added ${chip.label} to Smart Buy List`);
+  };
+
   const [subTab, setSubTab] = useState<'coach' | 'food_db'>('coach');
   const [messages, setMessages] = useState<AiCoachMessage[]>(() => [
     {
       id: 'coach_welcome',
       role: 'coach',
-      text: `Namaste ${account.fullName.split(' ')[0] || 'there'}! I am your Google-grounded A–Z Indian Health, Lifestyle & Food Coach tailored for your ${DIET_LABELS[account.onboarding.dietPreference] || account.onboarding.dietPreference} profile (${account.targets.age} yrs, ${account.onboarding.currentWeightKg} kg) and Active Mode: ${getFitnessActivityById(activeActivityId).name}.\n\nAsk me anything about home-cooked pre/post-activity meals, hydration, liver health, skin glow, digestion & immunity, or healthy aging—always whole-food first with no unnecessary supplements!`,
+      text: `Namaste ${account.fullName.split(' ')[0] || 'there'}! I am your **Personal AI Nutrition Assistant**, fluent in **Hindi, Hinglish & English** and grounded in ICMR-NIN food science.\n\n### Personalized to Your Day\n- **Profile:** ${DIET_LABELS[account.onboarding.dietPreference] || account.onboarding.dietPreference} · Active Mode: **${getFitnessActivityById(activeActivityId).name}** · City: **${getSelectedCityForUser(account.id).city}**\n- Ask about any sabzi, fruit, roti fiber comparison, cooking method (fried vs boiled/low-oil), regional Indian dish, or today's chai & water habits.\n- Every answer gives you structured **Nutrient Science**, side-by-side comparison tables, smart Indian plate pairings, and **1-tap + Buy** chips.`,
       timestampLabel: formatNowTime(),
     },
   ]);
@@ -153,6 +257,12 @@ export function Module2AiCoachModal({
     const trimmed = promptText.trim();
     if (!trimmed || sending) return;
 
+    const currentQuota = getQuota('aiQuestionsUsed');
+    if (effectiveTier === 'trial_expired' || currentQuota.limit === 0 || currentQuota.isReached) {
+      tryConsumeCounter('aiQuestionsUsed', 'Personal AI Nutrition Assistant', () => {}, 0);
+      return;
+    }
+
     const userMsg: AiCoachMessage = {
       id: `user_${Date.now()}`,
       role: 'user',
@@ -171,6 +281,9 @@ export function Module2AiCoachModal({
         message: trimmed,
         history: nextHistory,
         activeActivityId,
+        selectedCityLabel: selectedCity.label,
+        todayHabits: todayHabitsContext,
+        riskProfile: activeRiskProfile,
       });
       setMessages((prev) => [
         ...prev,
@@ -179,23 +292,42 @@ export function Module2AiCoachModal({
           role: 'coach',
           text: response.reply,
           sources: response.sources,
+          grounded: response.grounded,
+          model: response.model,
           timestampLabel: formatNowTime(),
         },
       ]);
-    } catch (err) {
+      recordUsageCounter('aiQuestionsUsed', 1);
+    } catch {
+      const fallback = buildSmartIcmrCoachFallback({
+        message: trimmed,
+        profile: {
+          dietPreference: account.onboarding.dietPreference,
+          city: selectedCity.label,
+          mainGoal: account.onboarding.mainGoal,
+          activeActivityName: activeActivityProfile.name,
+          allergies: activeRiskProfile.allergies,
+          customAllergies: activeRiskProfile.customAllergies,
+          dietaryCautions: activeRiskProfile.dietaryCautions,
+          todayHabits: todayHabitsContext,
+          language: account.onboarding.language,
+          dailyCalories: account.targets.dailyCalories,
+          proteinGrams: account.targets.proteinGrams,
+        },
+      });
       setMessages((prev) => [
         ...prev,
         {
-          id: `err_${Date.now()}`,
+          id: `coach_${Date.now()}`,
           role: 'coach',
-          text:
-            err instanceof Error
-              ? err.message
-              : 'AI Coach connection failed — please check API key or retry.',
+          text: fallback.reply,
+          sources: fallback.sources,
+          grounded: false,
+          model: fallback.model,
           timestampLabel: formatNowTime(),
-          isError: true,
         },
       ]);
+      recordUsageCounter('aiQuestionsUsed', 1);
     } finally {
       setSending(false);
     }
@@ -270,7 +402,7 @@ export function Module2AiCoachModal({
     setSendingToChat(true);
     setChatNotice(null);
     try {
-      const formattedText = `NutriScan AI Coach Tip (${account.fullName}):\n\n${chatShareMessage}\n\n— ${AI_COACH_WELLNESS_FOOTER}`;
+      const formattedText = `HealthNutri AI Coach Tip (${account.fullName}):\n\n${chatShareMessage}\n\n— ${AI_COACH_WELLNESS_FOOTER}`;
       const res = await sendGoogleChatSpaceMessage({
         spaceName: selectedSpace.name,
         text: formattedText,
@@ -302,68 +434,83 @@ export function Module2AiCoachModal({
       data-testid="module2-ai-coach-modal"
     >
       <div className="w-full max-w-[430px] h-full bg-[#F8F9FA] flex flex-col overflow-hidden sm:my-3 sm:h-[calc(100%-1.5rem)] sm:rounded-[32px] sm:shadow-2xl sm:border sm:border-[#E5E7EB]">
-        {/* Header with Report Issue Icon */}
-        <header className="px-4 pt-5 pb-3 bg-white border-b border-[#E5E7EB] shrink-0 space-y-2.5">
+        {/* Header with Buy List & Report Issue Controls */}
+        <header className="px-4 pt-4 pb-3 bg-white border-b border-[#E5E7EB] shrink-0 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-[#059669]">
                 <Globe className="w-3.5 h-3.5 shrink-0" />
-                <span>Google-Grounded · ICMR-NIN</span>
+                <span className="whitespace-nowrap">Hindi · Hinglish · EN · ICMR-NIN</span>
+                <span
+                  data-testid="ai-coach-quota-pill"
+                  className="px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[10px] font-bold normal-case tracking-normal text-[#374151] tabular-nums"
+                >
+                  {questionsQuota.badgeText}
+                </span>
               </div>
               <h1
                 id="ai-coach-modal-title"
-                className="font-display font-extrabold text-[19px] text-[#111111] leading-tight"
+                className="font-display font-extrabold text-[15.5px] sm:text-[18px] text-[#111827] leading-snug"
               >
-                AI Health &amp; Food Coach
+                Personal AI Nutrition Assistant
               </h1>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {/* Small Report Issue Icon Button */}
+              <button
+                type="button"
+                data-testid="assistant-buy-list-btn"
+                onClick={() => setBuyDrawerOpen(true)}
+                aria-label="Open Smart Buy List"
+                className="h-8 px-2.5 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white inline-flex items-center gap-1 text-[11px] font-bold transition-colors"
+              >
+                <ShoppingBag className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
+                <span>{totalBuyCount}</span>
+              </button>
+
               <button
                 type="button"
                 onClick={onOpenComplaint}
                 aria-label="Report Issue"
                 title="Report an App Complaint / Issue"
                 data-testid="coach-report-issue-btn"
-                className="h-9 px-2.5 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center gap-1 text-[11px] font-bold transition-colors"
+                className="w-8 h-8 rounded-full bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] hover:bg-[#FEE2E2] inline-flex items-center justify-center transition-colors"
               >
                 <Flag className="w-3.5 h-3.5 shrink-0" />
-                <span>Report Issue</span>
               </button>
 
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Close AI Health & Food Coach"
-                className="w-9 h-9 rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB] flex items-center justify-center text-[#111111]"
+                aria-label="Close Personal AI Nutrition Assistant"
+                className="w-8 h-8 rounded-full bg-[#F3F4F6] hover:bg-[#E5E7EB] flex items-center justify-center text-[#111827]"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Segmented Switcher: AI Coach Chat | Indian Food DB */}
+          {/* Segmented Switcher: Nutrition Assistant | Indian Food DB */}
           <div className="grid grid-cols-2 gap-1 rounded-2xl bg-[#F3F4F6] p-1">
             <button
               type="button"
               onClick={() => setSubTab('coach')}
               className={`h-8 rounded-xl text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-all ${
                 subTab === 'coach'
-                  ? 'bg-white text-[#111111] shadow-xs'
-                  : 'text-[#5F5E62] hover:text-[#111111]'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-[#5F5E62] hover:text-[#111827]'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5 text-[#059669]" />
-              <span>AI Coach Chat</span>
+              <span>AI Assistant</span>
             </button>
             <button
               type="button"
               onClick={() => setSubTab('food_db')}
               className={`h-8 rounded-xl text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-all ${
                 subTab === 'food_db'
-                  ? 'bg-white text-[#111111] shadow-xs'
-                  : 'text-[#5F5E62] hover:text-[#111111]'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-[#5F5E62] hover:text-[#111827]'
               }`}
             >
               <BookOpen className="w-3.5 h-3.5 text-[#059669]" />
@@ -374,79 +521,101 @@ export function Module2AiCoachModal({
 
         {subTab === 'coach' ? (
           <>
-            {/* Profile Context + Quick Starter Chips */}
-            <div className="px-4 pt-3 pb-2.5 bg-[#F8F9FA] border-b border-[#E5E7EB] space-y-2 shrink-0">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[#52525B]">
-                <span className="truncate font-semibold text-[#111111]">
-                  Tailored: {DIET_LABELS[account.onboarding.dietPreference] || account.onboarding.dietPreference} ·{' '}
-                  {account.targets.age} yrs · {account.onboarding.currentWeightKg} kg
-                </span>
-                <span className="shrink-0 font-medium text-[#059669]">
-                  {GOAL_LABELS[account.onboarding.mainGoal] || account.onboarding.mainGoal}
-                </span>
-              </div>
-
-              {/* Active Fitness Mode & Hydration Sync Banner */}
+            {/* Compact Context Strip: Diet · Activity · City · Today's Habits */}
+            <div className="px-4 pt-2.5 pb-2 bg-[#F8F9FA] border-b border-[#E5E7EB] space-y-2 shrink-0">
+              {/* Active Fitness Mode, City & Today Habit Sync Card */}
               <div
                 data-testid="coach-active-mode-banner"
-                className="rounded-[16px] bg-white border border-[#E5E7EB] px-3 py-2 flex items-center justify-between gap-2"
+                className="rounded-[18px] bg-white border border-[#E5E7EB] px-3 py-2 space-y-1.5"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-[#111827]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11.5px] font-bold text-[#111827] min-w-0">
                     <Activity className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-                    <span className="truncate">Active Mode: {activeActivityProfile.name}</span>
+                    <span className="truncate">
+                      {DIET_LABELS[account.onboarding.dietPreference] || account.onboarding.dietPreference}{' '}
+                      · {activeActivityProfile.name}
+                    </span>
                   </div>
-                  <p className="text-[10.5px] text-[#6B7280] flex items-center gap-1 mt-0.5 truncate">
-                    <Droplets className="w-3 h-3 text-[#0284C7] shrink-0" />
-                    <span className="truncate">{activeHydrationReminder}</span>
-                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[#6B7280]">
+                      <MapPin className="w-3 h-3 text-[#059669]" />
+                      {selectedCity.city}
+                    </span>
+                    {onOpenFitnessNutrition && (
+                      <button
+                        type="button"
+                        onClick={onOpenFitnessNutrition}
+                        className="text-[10.5px] font-bold text-[#059669] underline underline-offset-2"
+                      >
+                        Change
+                      </button>
+                    )}
+                  </div>
                 </div>
-                {onOpenFitnessNutrition && (
-                  <button
-                    type="button"
-                    onClick={onOpenFitnessNutrition}
-                    className="text-[11px] font-semibold text-[#059669] underline underline-offset-2 shrink-0"
+
+                {/* Today's Habit Tracker Sync Pills (Water, Chai, Sabzi) */}
+                <div
+                  data-testid="assistant-today-habits-strip"
+                  className="flex items-center gap-1.5 flex-wrap text-[10.5px] font-semibold text-[#374151]"
+                >
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[#F8F9FA] border border-[#E5E7EB] tabular-nums">
+                    <Droplets className="w-3 h-3 text-[#0284C7]" />
+                    Water: {todayHabitLog.waterGlasses} gl
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[#F8F9FA] border border-[#E5E7EB] tabular-nums">
+                    <Coffee className="w-3 h-3 text-[#B45309]" />
+                    Chai: {todayHabitLog.teaCups}
+                    {todayHabitLog.teaCups > 0
+                      ? todayHabitLog.teaWithSugar
+                        ? ' (sugar)'
+                        : ' (no sugar)'
+                      : ''}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[8px] bg-[#F8F9FA] border border-[#E5E7EB] tabular-nums">
+                    <Leaf className="w-3 h-3 text-[#059669]" />
+                    Sabzi: {todayHabitLog.vegetablesKatori} kat
+                  </span>
+                </div>
+
+                {/* Active Allergy & Dietary Caution Guards Sync Strip */}
+                {riskContext.totalGuards > 0 && (
+                  <div
+                    data-testid="assistant-risk-guards-strip"
+                    className="flex items-center gap-1.5 px-2 py-1 rounded-[10px] bg-[#FFFBEB] border border-[#FDE68A] text-[10.5px] font-semibold text-[#92400E]"
                   >
-                    Change
-                  </button>
+                    <ShieldAlert className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                    <span className="truncate">
+                      Allergy &amp; Caution Guard Active ({riskContext.totalGuards}):{' '}
+                      {riskContext.summaryLine}
+                    </span>
+                  </div>
                 )}
               </div>
 
-              {onOpenBodyImpact && (
-                <button
-                  type="button"
-                  data-testid="coach-open-body-impact-btn"
-                  onClick={onOpenBodyImpact}
-                  className="w-full rounded-[16px] bg-white border border-[#E5E7EB] hover:border-[#111827] px-3 py-2 flex items-center justify-between gap-2 text-left transition-all shadow-2xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="w-7 h-7 rounded-xl bg-[#F8F9FA] border border-[#E5E7EB] text-[#111827] flex items-center justify-center shrink-0">
-                      <HeartPulse className="w-4 h-4 text-[#059669]" />
-                    </span>
-                    <div className="min-w-0">
-                      <span className="block font-display font-bold text-[12.5px] text-[#111827] leading-tight">
-                        Body Impact (A–H) Explorer
-                      </span>
-                      <span className="block text-[10.5px] text-[#6B7280] truncate">
-                        Skin, Hair, Liver, Heart, Bone, Digestion, Brain &amp; Muscle
-                      </span>
-                    </div>
-                  </div>
-                  <span className="text-[11px] font-bold text-[#111827] shrink-0">Explore →</span>
-                </button>
-              )}
-
+              {/* Compact Lifestyle Topic Bar + Body Impact Quick Jump */}
               <div
-                aria-label="Quick health and nutrition topics"
-                className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
+                aria-label="More nutrition and wellness topics"
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"
               >
+                {onOpenBodyImpact && (
+                  <button
+                    type="button"
+                    data-testid="coach-open-body-impact-btn"
+                    onClick={onOpenBodyImpact}
+                    className="h-7 px-2.5 rounded-full bg-white border border-[#E5E7EB] hover:border-[#111827] text-[11px] font-bold text-[#111827] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+                  >
+                    <HeartPulse className="w-3 h-3 text-[#059669]" />
+                    <span>Body Impact A–P</span>
+                  </button>
+                )}
+
                 <button
                   key={activityStarterChip.id}
                   type="button"
                   disabled={sending}
                   data-testid="coach-activity-starter-chip"
                   onClick={() => void handleSendPrompt(activityStarterChip.prompt)}
-                  className="h-8 px-3 rounded-full bg-[#ECFDF5] border border-[#10B981]/50 hover:border-[#059669] text-[11.5px] font-bold text-[#065F46] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-2xs transition-all disabled:opacity-50"
+                  className="h-7 px-2.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] hover:border-[#059669] text-[11px] font-bold text-[#065F46] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all disabled:opacity-50"
                 >
                   <span aria-hidden="true">{activityStarterChip.emoji}</span>
                   <span>{activityStarterChip.label}</span>
@@ -458,7 +627,7 @@ export function Module2AiCoachModal({
                     type="button"
                     disabled={sending}
                     onClick={() => void handleSendPrompt(chip.prompt)}
-                    className="h-8 px-3 rounded-full bg-white border border-black/[0.09] hover:border-[#059669] hover:bg-[#ECFDF5] text-[11.5px] font-semibold text-[#111111] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 shadow-2xs transition-all disabled:opacity-50"
+                    className="h-7 px-2.5 rounded-full bg-white border border-[#E5E7EB] hover:border-[#111827] text-[11px] font-semibold text-[#374151] inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-all disabled:opacity-50"
                   >
                     <span aria-hidden="true">{chip.emoji}</span>
                     <span>{chip.label}</span>
@@ -474,25 +643,34 @@ export function Module2AiCoachModal({
             >
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
+                const isWelcome = msg.id === 'coach_welcome';
                 return (
                   <div
                     key={msg.id}
                     className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     <div
-                      className={`max-w-[90%] rounded-[22px] px-4 py-3 text-[13.5px] leading-relaxed shadow-[0_4px_14px_rgba(17,17,17,0.04)] ${
+                      className={`max-w-[94%] rounded-[22px] px-4 py-3 text-[13.5px] leading-relaxed shadow-[0_4px_14px_rgba(17,17,17,0.035)] ${
                         isUser
-                          ? 'bg-[#18181B] text-white rounded-br-md'
-                          : msg.isError
-                            ? 'bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] rounded-bl-md'
-                            : 'bg-white border border-black/[0.06] text-[#111111] rounded-bl-md'
+                          ? 'bg-[#111827] text-white rounded-br-md'
+                          : 'bg-white border border-[#E5E7EB] text-[#111827] rounded-bl-md'
                       }`}
                     >
-                      <div className="whitespace-pre-line">{msg.text}</div>
+                      {isUser ? (
+                        <div className="whitespace-pre-line">{msg.text}</div>
+                      ) : (
+                        <FoodScienceMessageCard
+                          messageId={msg.id}
+                          text={msg.text}
+                          isWelcome={isWelcome}
+                          addedBuyKeys={addedBuyKeys}
+                          onBuyIngredient={handleBuyIngredientChip}
+                        />
+                      )}
 
                       {/* Google Search Grounding Source Links */}
                       {!isUser && msg.sources && msg.sources.length > 0 && (
-                        <div className="mt-2.5 pt-2 border-t border-black/[0.06] space-y-1.5">
+                        <div className="mt-2.5 pt-2 border-t border-[#E5E7EB] space-y-1.5">
                           <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#059669] flex items-center gap-1">
                             <Globe className="w-3 h-3" />
                             <span>Google Grounded Sources</span>
@@ -504,7 +682,7 @@ export function Module2AiCoachModal({
                                 href={src.uri}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F4F5F7] hover:bg-[#ECFDF5] border border-black/[0.06] text-[11px] font-medium text-[#111111] max-w-full"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F8F9FA] hover:bg-[#ECFDF5] border border-[#E5E7EB] text-[11px] font-medium text-[#111827] max-w-full"
                               >
                                 <span className="truncate max-w-[180px]">{src.title}</span>
                                 <ExternalLink className="w-3 h-3 text-[#059669] shrink-0" />
@@ -514,21 +692,38 @@ export function Module2AiCoachModal({
                         </div>
                       )}
 
-                      {/* Daily Healthy Routine Footer + Google Chat Share Action */}
-                      {!isUser && !msg.isError && (
-                        <div className="mt-2.5 pt-2 border-t border-black/[0.05] flex items-center justify-between gap-2">
-                          <p className="text-[10.5px] text-[#71717A] leading-snug">
-                            {AI_COACH_WELLNESS_FOOTER}
-                          </p>
-                          <button
-                            type="button"
-                            data-testid="coach-share-gchat-btn"
-                            onClick={() => handleOpenChatShare(msg.text)}
-                            className="px-2.5 py-1 rounded-full bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#065F46] text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 transition-colors"
-                          >
-                            <Share2 className="w-3 h-3" />
-                            <span>Google Chat</span>
-                          </button>
+                      {/* Strict Food-Science & Non-Medical Footer + Source Attribution + Google Chat Share Action */}
+                      {!isUser && (
+                        <div className="mt-2.5 pt-2 border-t border-[#F3F4F6] space-y-1.5">
+                          {!isWelcome && (
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                data-testid={`coach-source-tag-${msg.id}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[10px] font-semibold text-[#374151]"
+                              >
+                                <Sparkles className="w-2.5 h-2.5 text-[#10B981]" />
+                                <span>
+                                  {msg.grounded
+                                    ? 'Source: Live Google Search + Gemini'
+                                    : 'Source: ICMR-NIN Base + Gemini'}
+                                </span>
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[10.5px] text-[#6B7280] leading-snug">
+                              {AI_COACH_WELLNESS_FOOTER}
+                            </p>
+                            <button
+                              type="button"
+                              data-testid="coach-share-gchat-btn"
+                              onClick={() => handleOpenChatShare(msg.text)}
+                              className="px-2.5 py-1 rounded-full bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#065F46] text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 transition-colors"
+                            >
+                              <Share2 className="w-3 h-3" />
+                              <span>Chat</span>
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -541,44 +736,68 @@ export function Module2AiCoachModal({
 
               {sending && (
                 <div className="flex items-start">
-                  <div className="rounded-[20px] rounded-bl-md bg-white border border-black/[0.06] px-4 py-3 inline-flex items-center gap-2 text-[13px] text-[#52525B] shadow-xs">
+                  <div className="rounded-[20px] rounded-bl-md bg-white border border-[#E5E7EB] px-4 py-3 inline-flex items-center gap-2 text-[13px] text-[#4B5563] shadow-xs">
                     <Loader2 className="w-4 h-4 animate-spin text-[#059669]" />
-                    <span>Searching ICMR-NIN &amp; nutrition science...</span>
+                    <span>Analyzing ICMR-NIN nutrition science…</span>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Composer */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSendPrompt(inputText);
-              }}
-              className="px-3.5 py-3 bg-white border-t border-black/[0.06] shrink-0 space-y-1.5"
-            >
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  placeholder="Ask in English or Hinglish (e.g. liver, skin, running)..."
-                  aria-label="Ask AI Health & Food Coach"
-                  className="flex-1 h-11 px-4 rounded-full bg-[#F4F5F7] border border-black/[0.08] text-[13.5px] text-[#111111] placeholder:text-[#71717A] focus:outline-none focus:border-[#18181B]"
-                />
-                <button
-                  type="submit"
-                  disabled={sending || !inputText.trim()}
-                  aria-label="Send question to AI Coach"
-                  className="w-11 h-11 rounded-full bg-[#18181B] text-white flex items-center justify-center hover:bg-[#27272A] disabled:opacity-45 shrink-0 transition-all"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
+            {/* 4 Tap-to-Ask Quick Starter Chips directly ABOVE Chat Input */}
+            <div className="px-3.5 pt-2.5 pb-3 bg-white border-t border-[#E5E7EB] shrink-0 space-y-2">
+              <div
+                aria-label="Quick nutrition questions"
+                data-testid="assistant-quick-prompts"
+                className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar"
+              >
+                {NUTRITION_ASSISTANT_QUICK_PROMPTS.map((chip) => (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    disabled={sending}
+                    data-testid={`assistant-quick-prompt-${chip.id}`}
+                    onClick={() => void handleSendPrompt(chip.prompt)}
+                    className="h-8 px-3 rounded-full bg-white border border-[#E5E7EB] hover:border-[#111827] hover:bg-[#F8F9FA] text-[11.5px] font-semibold text-[#111827] whitespace-nowrap shrink-0 transition-all disabled:opacity-50"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
               </div>
-              <p className="text-[10.5px] text-center text-[#71717A]">
-                Daily healthy food guidance only · Not for medicines or medical treatment
-              </p>
-            </form>
+
+              {/* Composer */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSendPrompt(inputText);
+                }}
+                className="space-y-1.5"
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder="Ask in Hindi, Hinglish or English (e.g. Beetroot, Roti fiber, Aloo)…"
+                    aria-label="Ask Personal AI Nutrition Assistant"
+                    data-testid="assistant-chat-input"
+                    className="flex-1 h-11 px-4 rounded-full bg-[#F8F9FA] border border-[#E5E7EB] text-[13px] text-[#111827] placeholder:text-[#6B7280] focus:outline-none focus:bg-white focus:border-[#111827]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sending || !inputText.trim()}
+                    aria-label="Send question to Personal AI Nutrition Assistant"
+                    data-testid="assistant-send-btn"
+                    className="w-11 h-11 rounded-full bg-[#111827] text-white flex items-center justify-center hover:bg-[#1F2937] disabled:opacity-45 shrink-0 transition-all"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </div>
+                <p className="text-[10.5px] text-center text-[#6B7280]">
+                  Educational nutrition science only · Consult a qualified doctor for medical conditions
+                </p>
+              </form>
+            </div>
           </>
         ) : (
           /* Module 2: ICMR-NIN Indian Food Database Browser */
@@ -829,6 +1048,36 @@ export function Module2AiCoachModal({
             )}
           </div>
         </div>
+      )}
+
+      {/* 1-Tap Buy Toast */}
+      {buyToast && (
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-24 left-1/2 -translate-x-1/2 z-[95] px-4 py-2.5 rounded-full bg-[#111827] text-white text-[12px] font-semibold shadow-xl flex items-center gap-2 max-w-[340px]"
+        >
+          <Check className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+          <span className="truncate">{buyToast}</span>
+        </div>
+      )}
+
+      {/* Smart Buy List Modal (Synced directly with 1-Tap + Buy chips inside AI answers) */}
+      {buyDrawerOpen && (
+        <SmartBuyListModal
+          accountId={account.id}
+          buyList={buyList}
+          catalog={FOOD_ENCYCLOPEDIA_ITEMS}
+          selectedCity={selectedCity}
+          riskProfile={activeRiskProfile}
+          onClose={() => setBuyDrawerOpen(false)}
+          onOpenCityPicker={() => setBuyDrawerOpen(false)}
+          onUpdateQty={(foodId, delta) =>
+            setBuyList(updateBuyListItemQuantity(account.id, foodId, delta))
+          }
+          onRemoveItem={(foodId) => setBuyList(removeBuyListItem(account.id, foodId))}
+          onClearAll={() => setBuyList(clearBuyListForUser(account.id))}
+          onNotify={showBuyToast}
+        />
       )}
     </div>
   );

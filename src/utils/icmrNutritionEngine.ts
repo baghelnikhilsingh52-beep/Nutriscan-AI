@@ -3,7 +3,7 @@ import type {
   MealDishItem,
   MealMicronutrients,
   NutritionGoal,
-} from '../types/nutriscan';
+} from '../types/nutriscan.ts';
 
 export type PortionSize = 'small' | 'medium' | 'large';
 export type CookingStyle = 'low_oil' | 'medium_oil' | 'with_ghee' | 'deep_fried';
@@ -25,6 +25,8 @@ export interface ScannedFoodItem {
   name: string;
   unitLabel: 'piece' | 'katori' | 'plate' | 'cup' | 'bowl';
   baseGrams: number;
+  /** Optional explicit user-adjusted gram weight override (Cal AI precision stepper) */
+  customGrams?: number;
   quantity: number;
   portionSize: PortionSize;
   cookingStyle: CookingStyle;
@@ -442,9 +444,20 @@ function round1(n: number): number {
 }
 
 export function computeSingleItemNutrition(item: ScannedFoodItem): ComputedItemNutrition {
+  const hasCustomGrams =
+    typeof item.customGrams === 'number' &&
+    Number.isFinite(item.customGrams) &&
+    item.customGrams > 0;
+  const clampedCustomGrams = hasCustomGrams
+    ? Math.round(Math.max(5, Math.min(2500, item.customGrams as number)))
+    : null;
+
   const portionMult = PORTION_MULTIPLIERS[item.portionSize];
   const qty = Math.max(0.5, item.quantity);
-  const scale = portionMult * qty;
+  const scale =
+    clampedCustomGrams !== null
+      ? clampedCustomGrams / Math.max(1, item.baseGrams)
+      : portionMult * qty;
 
   const { deltaCalories, deltaFat } = getCookingStyleDeltaPerUnit(
     item.category,
@@ -458,7 +471,7 @@ export function computeSingleItemNutrition(item: ScannedFoodItem): ComputedItemN
 
   return {
     item,
-    effectiveGrams: Math.round(item.baseGrams * scale),
+    effectiveGrams: clampedCustomGrams !== null ? clampedCustomGrams : Math.round(item.baseGrams * scale),
     calories,
     protein: round1(b.protein * scale),
     carbs: round1(b.carbs * scale),

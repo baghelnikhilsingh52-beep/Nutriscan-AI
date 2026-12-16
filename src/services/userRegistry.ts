@@ -1,6 +1,7 @@
 import {
   ADMIN_EMAIL,
   canClaimFreeTrial,
+  createInitialStarterSubscription,
   createInitialTrialSubscription,
   createPaidSubscription,
   resolveEffectiveTier,
@@ -9,6 +10,7 @@ import {
 import type {
   DailyIntake,
   OnboardingData,
+  PaidPlanId,
   ProgressPhotoEntry,
   RegisteredLeadRecord,
   SubscriptionState,
@@ -21,7 +23,16 @@ import {
 } from '../utils/nutritionEngine';
 import { sanitizePlainText } from '../utils/securityGuards';
 import { buildLeadRecord, dispatchNewUserAlert } from './leadNotifier';
-import { syncLeadToFirestore, syncUserProfileToFirestore } from './firebase';
+import {
+  deleteProgressPhotoFromFirestore,
+  loadMealLogsFromFirestore,
+  loadProgressPhotosFromFirestore,
+  saveMealLogToFirestore,
+  saveProgressPhotoToFirestore,
+  syncLeadToFirestore,
+  syncUserProfileToFirestore,
+} from './firebase';
+import { getIstDateKey, purgeUsageRecordsForUser } from './userUsageService';
 
 const REGISTRY_KEY = 'nutriscan_registered_users_v1';
 const LEADS_KEY = 'nutriscan_admin_leads_v1';
@@ -231,7 +242,7 @@ export function getSignedInAccount(): UserAccount | null {
     return null;
   }
 
-  // Sync trial expiry status cleanly if 7 days elapsed
+  // Sync trial expiry status cleanly if 4 trial days elapsed
   const effectiveTier = resolveEffectiveTier(account.subscription);
   if (effectiveTier !== account.subscription.tier) {
     const updated: UserAccount = {
@@ -322,7 +333,7 @@ export async function registerNewAccount(
 
   const now = new Date();
   const targets = calculateNutritionTargets(input.onboarding, now);
-  const subscription = createInitialTrialSubscription(now);
+  const subscription = createInitialStarterSubscription(now);
 
   const account: UserAccount = {
     id: input.firebaseUid ?? `usr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
@@ -460,11 +471,29 @@ export async function activateFreeTrialForAccount(accountId: string): Promise<Us
 
 export async function activatePaidPlanForAccount(
   accountId: string,
-  planId: 'basic' | 'pro',
-  cycle: 'monthly' | 'yearly',
-  paymentMethod: string,
+  planId: PaidPlanId,
+  cycle?: 'monthly' | 'yearly',
+  paymentMethod = 'UPI',
 ): Promise<UserAccount | null> {
   const sub = createPaidSubscription(planId, cycle, paymentMethod, new Date());
+  return updateAccountSubscription(accountId, sub);
+}
+
+export async function chooseStarterPlanForAccount(
+  accountId: string,
+): Promise<UserAccount | null> {
+  const sub = createInitialStarterSubscription(new Date());
+  return updateAccountSubscription(accountId, sub);
+}
+
+export async function switchPreviewPlanTier(
+  accountId: string,
+  planId: PaidPlanId,
+): Promise<UserAccount | null> {
+  const sub =
+    planId === 'starter'
+      ? createInitialStarterSubscription(new Date())
+      : createPaidSubscription(planId, undefined, 'Founder Preview', new Date());
   return updateAccountSubscription(accountId, sub);
 }
 
@@ -482,7 +511,7 @@ export async function toggleSimulateTrialExpiry(accountId: string): Promise<User
         ...account.subscription,
         tier: 'trial_expired',
         billingCycle: 'trial',
-        planLabel: '7-Day Free Trial (Expired)',
+        planLabel: '4-Day Elite Free Trial (Expired)',
         trialStartedAt: new Date(
           now.getTime() - (TRIAL_DURATION_DAYS + 1) * 24 * 60 * 60 * 1000,
         ).toISOString(),
@@ -494,10 +523,7 @@ export async function toggleSimulateTrialExpiry(accountId: string): Promise<User
 }
 
 export function getDateKey(date: Date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getIstDateKey(date);
 }
 
 function normalizeDailyIntake(dateKey: string, raw?: Partial<DailyIntake> | null): DailyIntake {
@@ -597,6 +623,7 @@ export function logMealForUser(
 
   all[key] = next;
   writeJsonStorage(DAILY_LOGS_KEY, all);
+  void saveMealLogToFirestore(next).catch(() => {});
   return next;
 }
 
@@ -611,6 +638,7 @@ export function deleteMealForUser(userId: string, dateKey: string, mealId: strin
   });
   all[key] = next;
   writeJsonStorage(DAILY_LOGS_KEY, all);
+  void saveMealLogToFirestore(next).catch(() => {});
   return next;
 }
 
@@ -628,6 +656,7 @@ export function updateWaterGlassesForUser(
   });
   all[key] = next;
   writeJsonStorage(DAILY_LOGS_KEY, all);
+  void saveMealLogToFirestore(next).catch(() => {});
   return next;
 }
 
@@ -645,6 +674,7 @@ export function adjustManualSugarForUser(
   });
   all[key] = next;
   writeJsonStorage(DAILY_LOGS_KEY, all);
+  void saveMealLogToFirestore(next).catch(() => {});
   return next;
 }
 
@@ -662,7 +692,36 @@ export function addBurnedCaloriesForUser(
   });
   all[key] = next;
   writeJsonStorage(DAILY_LOGS_KEY, all);
+  void saveMealLogToFirestore(next).catch(() => {});
   return next;
+}
+
+export async function hydrateCloudMealLogsForUser(userId: string): Promise<boolean> {
+  const remoteMap = await loadMealLogsFromFirestore();
+  const entries = Object.entries(remoteMap);
+  if (entries.length === 0) return false;
+
+  const all = readJsonStorage<Record<string, Partial<DailyIntake>>>(DAILY_LOGS_KEY, {});
+  let changed = false;
+  for (const [dateKey, remoteIntake] of entries) {
+    const key = `${userId}_${dateKey}`;
+    const localCurrent = normalizeDailyIntake(dateKey, all[key]);
+    const localCount = localCurrent.mealsLogged.length;
+    const remoteCount = remoteIntake.mealsLogged.length;
+    if (
+      remoteCount > localCount ||
+      (localCount === 0 &&
+        (remoteIntake.calories > localCurrent.calories ||
+          remoteIntake.waterGlasses > localCurrent.waterGlasses))
+    ) {
+      all[key] = normalizeDailyIntake(dateKey, remoteIntake);
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeJsonStorage(DAILY_LOGS_KEY, all);
+  }
+  return changed;
 }
 
 export function getAllDailyIntakesForUser(userId: string): Record<string, DailyIntake> {
@@ -796,6 +855,7 @@ export function addProgressPhotoForUser(
   const nextList = [nextEntry, ...existing].slice(0, 12);
   all[userId] = nextList;
   writeJsonStorage(PROGRESS_PHOTOS_KEY, all);
+  void saveProgressPhotoToFirestore(nextEntry).catch(() => {});
   return nextList;
 }
 
@@ -808,7 +868,35 @@ export function deleteProgressPhotoForUser(
   const nextList = existing.filter((p) => p.id !== photoId);
   all[userId] = nextList;
   writeJsonStorage(PROGRESS_PHOTOS_KEY, all);
+  void deleteProgressPhotoFromFirestore(photoId).catch(() => {});
   return nextList;
+}
+
+export async function hydrateCloudProgressPhotosForUser(
+  userId: string,
+): Promise<ProgressPhotoEntry[] | null> {
+  const remotePhotos = await loadProgressPhotosFromFirestore();
+  if (remotePhotos.length === 0) return null;
+
+  const all = readJsonStorage<Record<string, ProgressPhotoEntry[]>>(PROGRESS_PHOTOS_KEY, {});
+  const existing = Array.isArray(all[userId]) ? all[userId] : [];
+  const seen = new Set(existing.map((p) => p.id));
+  const merged = [...existing];
+  let added = false;
+  for (const photo of remotePhotos) {
+    if (!seen.has(photo.id)) {
+      merged.push(photo);
+      seen.add(photo.id);
+      added = true;
+    }
+  }
+  if (!added) return null;
+  const sorted = merged
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 12);
+  all[userId] = sorted;
+  writeJsonStorage(PROGRESS_PHOTOS_KEY, all);
+  return sorted;
 }
 
 export interface UserTrackingPreferences {
@@ -1011,6 +1099,11 @@ export function deleteAccountForUser(accountId: string, firebaseUid?: string): v
     }
   }
 
+  purgeUsageRecordsForUser(accountId);
+  if (firebaseUid) {
+    purgeUsageRecordsForUser(firebaseUid);
+  }
+
   clearActiveSession();
 }
 
@@ -1044,7 +1137,7 @@ export async function ensureAutostartDemoUser(): Promise<UserAccount> {
     authProvider: 'google',
     onboarding: demoOnboarding,
     targets: calculateNutritionTargets(demoOnboarding, now),
-    subscription: createInitialTrialSubscription(now),
+    subscription: createInitialStarterSubscription(now),
     hasChosenPlan: true,
     streakDays: 3,
     createdAt: now.toISOString(),

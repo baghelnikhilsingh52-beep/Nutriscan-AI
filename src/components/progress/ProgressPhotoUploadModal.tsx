@@ -18,7 +18,6 @@ import type {
   ProgressPhotoCategory,
   ProgressPhotoSubject,
 } from '../../types/nutriscan';
-import { AI_VISION_ERROR_BANNER } from '../../utils/geminiVisionConfig';
 import { displayWeightInUnit, lbsToKg } from '../../utils/progressMetrics';
 
 interface ProgressPhotoUploadModalProps {
@@ -128,7 +127,11 @@ export function ProgressPhotoUploadModal({
       });
       onClose();
     } catch (err) {
-      setNetworkError(err instanceof Error ? err.message : AI_VISION_ERROR_BANNER);
+      setNetworkError(
+        err instanceof Error
+          ? err.message
+          : 'Please choose a clear JPG, PNG, or WebP photo (max 5 MB).',
+      );
     } finally {
       setValidating(false);
       if (cameraRef.current) cameraRef.current.value = '';

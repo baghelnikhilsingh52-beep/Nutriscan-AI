@@ -44,7 +44,7 @@
         },
         "planTier": {
           "type": "string",
-          "enum": ["trial_active", "trial_expired", "basic", "pro"]
+          "enum": ["starter", "plus", "pro", "elite", "trial_active", "trial_expired", "basic"]
         },
         "billingCycle": {
           "type": "string",
@@ -75,6 +75,18 @@
         },
         "bmi": {
           "type": "number"
+        },
+        "foodAllergies": {
+          "type": "array",
+          "description": "Selected allergy IDs from Module 9 Allergy Guard (max 7)."
+        },
+        "customAllergies": {
+          "type": "array",
+          "description": "User-entered custom food allergy labels (max 8, <=40 chars each)."
+        },
+        "dietaryCautions": {
+          "type": "array",
+          "description": "Selected dietary caution IDs (high_sodium, added_sugar, saturated_fat, oxalate_caution, jain_no_roots)."
         },
         "createdAt": {
           "type": "string",
@@ -142,7 +154,7 @@
         },
         "planTier": {
           "type": "string",
-          "enum": ["trial_active", "trial_expired", "basic", "pro"]
+          "enum": ["starter", "plus", "pro", "elite", "trial_active", "trial_expired", "basic"]
         },
         "registeredAtIst": {
           "type": "string",
@@ -585,6 +597,194 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserUsage": {
+      "title": "UserUsage",
+      "description": "Owner-isolated daily feature usage counters and timed-blur viewing windows keyed as {uid}_{YYYY-MM-DD}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "scansUsed": { "type": "number" },
+        "aiQuestionsUsed": { "type": "number" },
+        "encyclopediaItemsOpened": { "type": "number" },
+        "localShopsUsed": { "type": "number" },
+        "onlineShopsUsed": { "type": "number" },
+        "bodyChecksUsed": { "type": "number" },
+        "mealSlotsUsed": { "type": "number" },
+        "reportsUsed": { "type": "number" },
+        "fitnessChecksUsed": { "type": "number" },
+        "aiKitchenUsed": { "type": "number" },
+        "habitsSelectedCount": { "type": "number" },
+        "groupsJoinedCount": { "type": "number" },
+        "progressPhotosCount": { "type": "number" },
+        "micronutrientsFirstOpenedAt": { "type": ["string", "null"], "maxLength": 40 },
+        "analyticsFirstOpenedAt": { "type": ["string", "null"], "maxLength": 40 },
+        "updatedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "dateKey",
+        "scansUsed",
+        "aiQuestionsUsed",
+        "encyclopediaItemsOpened",
+        "localShopsUsed",
+        "onlineShopsUsed",
+        "bodyChecksUsed",
+        "mealSlotsUsed",
+        "reportsUsed",
+        "fitnessChecksUsed",
+        "aiKitchenUsed",
+        "habitsSelectedCount",
+        "groupsJoinedCount",
+        "progressPhotosCount",
+        "micronutrientsFirstOpenedAt",
+        "analyticsFirstOpenedAt",
+        "updatedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MealLog": {
+      "title": "MealLog",
+      "description": "Owner-isolated daily scanned meal history and full 6-micronutrient log under /users/{uid}/meal_logs/{dateKey}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "calories": { "type": "number" },
+        "protein": { "type": "number" },
+        "carbs": { "type": "number" },
+        "fats": { "type": "number" },
+        "fiber": { "type": "number" },
+        "calciumMg": { "type": "number" },
+        "ironMg": { "type": "number" },
+        "potassiumMg": { "type": "number" },
+        "sodiumMg": { "type": "number" },
+        "addedSugarG": { "type": "number" },
+        "manualSugarG": { "type": "number" },
+        "waterGlasses": { "type": "number" },
+        "burnedCalories": { "type": "number" },
+        "scansUsed": { "type": "number" },
+        "mealsLogged": { "type": "array", "maxItems": 30 },
+        "updatedAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "dateKey",
+        "calories",
+        "protein",
+        "carbs",
+        "fats",
+        "fiber",
+        "calciumMg",
+        "ironMg",
+        "potassiumMg",
+        "sodiumMg",
+        "addedSugarG",
+        "manualSugarG",
+        "waterGlasses",
+        "burnedCalories",
+        "scansUsed",
+        "mealsLogged",
+        "updatedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProgressPhoto": {
+      "title": "ProgressPhoto",
+      "description": "Owner-isolated verified body/skin progress photo entry under /users/{uid}/progress_photos/{photoId}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dataUrl": { "type": "string", "minLength": 20, "maxLength": 450000 },
+        "weightKg": { "type": "number" },
+        "category": { "type": "string", "enum": ["full_body", "upper_body", "face_skin"] },
+        "photoSubject": {
+          "type": "string",
+          "enum": ["full_body_physique", "partial_body_fitness", "face_or_skin_closeup"]
+        },
+        "createdAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "dateKey",
+        "dataUrl",
+        "weightKg",
+        "category",
+        "photoSubject",
+        "createdAtIso",
+        "createdAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Owner-isolated Personal AI Nutrition Assistant message stored under /users/{uid}/chat_history/{messageId}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "coach"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "grounded": { "type": "boolean" },
+        "model": { "type": "string", "maxLength": 60 },
+        "createdAtIso": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "role",
+        "text",
+        "grounded",
+        "createdAtIso",
+        "createdAt"
+      ]
+    },
+    "CustomPlan": {
+      "title": "CustomPlan",
+      "description": "Owner-isolated custom saved meal or nutrition plan under /users/{uid}/custom_plans/{planId}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "dietPreference": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "targetCalories": { "type": "number" },
+        "slots": { "type": "array", "maxItems": 16 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "id",
+        "title",
+        "dietPreference",
+        "targetCalories",
+        "slots",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -596,13 +796,33 @@
       "schema": { "$ref": "#/entities/DailyLog" },
       "description": "Owner-isolated daily macro and scan usage logs."
     },
+    "/users/{userId}/meal_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MealLog" },
+      "description": "Owner-isolated full scanned meal history and 6-micronutrient daily totals."
+    },
+    "/users/{userId}/progress_photos/{photoId}": {
+      "schema": { "$ref": "#/entities/ProgressPhoto" },
+      "description": "Owner-isolated verified body and skin progress check-in photos."
+    },
     "/users/{userId}/meal_plans/{planId}": {
       "schema": { "$ref": "#/entities/MealPlanSchedule" },
       "description": "Owner-isolated 7-day meal planner and Sunday-Saturday alarm schedules."
     },
+    "/users/{userId}/chat_history/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Owner-isolated Personal AI Nutrition Assistant conversation history."
+    },
+    "/users/{userId}/custom_plans/{planId}": {
+      "schema": { "$ref": "#/entities/CustomPlan" },
+      "description": "Owner-isolated custom saved meal and nutrition plans."
+    },
     "/habit_logs/{habitLogId}": {
       "schema": { "$ref": "#/entities/HabitLog" },
       "description": "Owner-isolated daily chai, snacks, sugar, hydration, and produce habit logs keyed as {uid}_{YYYY-MM-DD}."
+    },
+    "/user_usage/{usageId}": {
+      "schema": { "$ref": "#/entities/UserUsage" },
+      "description": "Owner-isolated daily quota usage counters and timed-blur windows keyed as {uid}_{YYYY-MM-DD}."
     },
     "/registered_users/{leadId}": {
       "schema": { "$ref": "#/entities/RegisteredLead" },
